@@ -1,4 +1,4 @@
-// База знаний (Supabase Postgres). Пользовательских данных здесь нет.
+// База знаний (Neon Postgres). Пользовательских данных здесь нет.
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"

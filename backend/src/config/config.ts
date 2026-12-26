@@ -10,7 +10,10 @@ const schema = z.object({
   PORT: z.coerce.number().default(3001),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
   RDS_DATABASE_URL: z.string().min(1),
-  KB_DATABASE_URL: z.string().min(1),
+  /// база знаний (Neon). Pooled-строка (хост с -pooler), ей пользуется приложение
+  DATABASE_URL: z.string().min(1),
+  /// прямое подключение к той же базе, нужно только prisma migrate
+  DIRECT_URL: z.string().optional(),
   REDIS_URL: z.string().default("redis://localhost:6379"),
   SUPABASE_URL: z.string().url(),
   SUPABASE_JWT_SECRET: z.string().optional(),
