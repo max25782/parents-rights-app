@@ -1,0 +1,36 @@
+@@ -274,9 +274,11 @@
+   .option("--k <n>", "сколько льгот давать эксперту", "8")
+   .option("--only <ids>", "только эти id через запятую")
+   .option("--out <path>", "сохранить полные ответы в json")
++  .option("--check", "после эксперта прогнать ответ через проверяющих (MODEL_CHECKER)")
+   .action(async (o) => {
+     const db = createDb();
+     const llm = llmFor("expert");
++    const checkers = o.check ? llmsFor("checker") : [];
+     const embedder = new CohereQueryEmbedder();
+     const only = o.only ? new Set(String(o.only).split(",")) : null;
+     const cases = readFileSync(o.file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((c) => !only || only.has(c.id));
+@@ -304,10 +306,21 @@
+       for (const w of exp.must_not ?? []) if (text.includes(norm(w))) problems.push(`есть запрещённое «${w}»`);
+       if (r.droppedClaims.length) problems.push(`снято утверждений без цитаты: ${r.droppedClaims.length} (${r.droppedClaims.map((d) => d.text.slice(0, 50)).join(" | ")})`);
+       if (r.unsupported.length) problems.push(`числа без опоры: ${r.unsupported.join(", ")}`);
++      let verdict: unknown;
++      let vtag = "";
++      if (checkers.length && (r.answer.status === "answered" || r.answer.status === "needs_info")) {
++        try {
++          const v = await runCheckers(checkers, { answerRu: r.answer.answerRu, evidence: evidenceFromMaterials(r.materials), question: c.question, profile: c.profile });
++          verdict = v;
++          vtag = ` | проверяющий: ${v.verdict}/${v.issue}${v.problems.length ? " (" + v.problems.map((p) => p.claim.slice(0, 50)).join(" | ") + ")" : ""}`;
++        } catch (e) {
++          vtag = ` | проверяющий ERR ${String((e as Error).message ?? e).slice(0, 80)}`;
++        }
++      }
+       const ok = problems.length === 0;
+       tally[ok ? "OK" : "FAIL"]++;
+-      log(`${c.id} ${ok ? "OK  " : "FAIL"} [${r.answer.status}] ${problems.join("; ")}`);
+-      rows.push({ id: c.id, question: c.question, expected: exp, ok, problems, answer: r.answer, dropped: r.droppedClaims, unsupported: r.unsupported, slugs: r.materials.map((m) => m.slug) });
++      log(`${c.id} ${ok ? "OK  " : "FAIL"} [${r.answer.status}] ${problems.join("; ")}${vtag}`);
++      rows.push({ id: c.id, question: c.question, expected: exp, ok, problems, checker: verdict, answer: r.answer, dropped: r.droppedClaims, unsupported: r.unsupported, slugs: r.materials.map((m) => m.slug) });
+       if (o.out) writeFileSync(o.out, JSON.stringify(rows, null, 2));
+     }
+     log(`\nитого: OK ${tally.OK}, FAIL ${tally.FAIL} из ${cases.length} (слова проверяются буквально, FAIL по словам нужно смотреть глазами в json)`);

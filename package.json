@@ -1,0 +1,19 @@
+{
+  "name": "parents-rights-app",
+  "private": true,
+  "scripts": {
+    "setup": "npm install --prefix backend && npm install --prefix kb-crawler && npm install --prefix parents-rights",
+    "infra": "bash scripts/infra.sh",
+    "infra:stop": "docker compose -f backend/docker-compose.yml stop",
+    "dev": "npm run infra && concurrently -n api,web -c cyan,magenta \"npm --prefix backend run start:dev\" \"npm --prefix parents-rights run dev\"",
+    "dev:api": "npm --prefix backend run start:dev",
+    "dev:web": "npm --prefix parents-rights run dev",
+    "build": "npm --prefix backend run build && npm --prefix parents-rights run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix kb-crawler run typecheck",
+    "test": "npm --prefix backend test && npm --prefix kb-crawler test",
+    "crawler": "npm --prefix kb-crawler run cli --"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

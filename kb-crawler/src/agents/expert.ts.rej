@@ -1,0 +1,100 @@
+@@ -4,13 +4,25 @@
+ import { buildCard } from "../search/card";
+ import type { Hit } from "../search/search";
+ 
++/** Модель иногда отдаёт массив строкой с JSON: разбираем, пустую строку считаем пустым массивом. */
++const arr = <T extends z.ZodType>(item: T) =>
++  z.preprocess((v) => {
++    if (typeof v !== "string") return v;
++    const t = v.trim();
++    if (!t) return [];
++    try {
++      return JSON.parse(t);
++    } catch {
++      return v;
++    }
++  }, z.array(item));
++
+ export const ExpertAnswer = z.object({
+   status: z
+     .enum(["answered", "needs_info", "no_data", "out_of_scope"])
+     .describe("answered: ответ найден в материалах; needs_info: ответ зависит от факта о семье, которого нет в профиле; no_data: в материалах ответа нет; out_of_scope: вопрос не про права/льготы (медицина, юридическая оценка) либо ложная посылка без подтверждения"),
+   answerRu: z.string().describe("Ответ родителю по-русски, простыми словами. Для no_data начинай с «В базе нет данных»; для непроверяемого утверждения начинай с «Нет подтверждения»"),
+-  claims: z
+-    .array(
++  claims: arr(
+       z.object({
+         text: z.string().describe("Одно фактическое утверждение из ответа (цифра, условие, срок, шаг) по-русски"),
+         slug: z.string().describe("slug льготы из материалов"),
+@@ -18,7 +30,7 @@
+       }),
+     )
+     .describe("Все фактические утверждения ответа с подтверждением. Для no_data и out_of_scope пусто"),
+-  missingInfo: z.array(z.string()).describe("Что нужно уточнить у родителя (по-русски), если от этого зависит ответ"),
++  missingInfo: arr(z.string()).describe("Что нужно уточнить у родителя (по-русски), если от этого зависит ответ"),
+ });
+ export type ExpertAnswer = z.infer<typeof ExpertAnswer>;
+ 
+@@ -40,7 +52,9 @@
+ 4. Если ответ зависит от факта о семье, которого нет в профиле (число детей, доход, процент инвалидности), дай то, что известно из материалов для каждого варианта, и status=needs_info с вопросами в missingInfo.
+ 5. Вопрос про медицину, лекарства, юридическую оценку шансов: status=out_of_scope, объясни, что это вне базы. Если родитель просит подтвердить чужое утверждение (знакомая сказала, в интернете написано), подтверждай только то, что есть в материалах; иначе начни ответ со слов «Нет подтверждения» и status=no_data.
+ 6. Не обещай, что льгота положена. Пиши «по правилам в базе условие такое-то, право решает организация, которая выдаёт льготу». Укажи дату проверки данных («проверено: ...») для сумм и процентов.
+-7. Короткий ответ, простой язык, без канцелярита. Названия льгот давай по-русски с ивритским названием в скобках.`;
++7. Не считай и не выводи сам. Любое число в ответе (процент, сумма, площадь, срок, возраст) должно стоять в материалах дословно и быть в claims. Нельзя складывать, умножать, округлять, «получается 66%». Если в материалах диапазон или потолок («33%-90%», «не более 90%»), так и напиши и скажи, что точный процент определяет организация по числу детей и условиям, либо задай вопрос в missingInfo.
++8. Условия, сроки, документы и порядок подачи бери только из материалов той льготы, о которой отвечаешь. Факт из материалов другой льготы (другой slug) нельзя выдавать за условие этой. Если он нужен, дай отдельной строкой с названием той льготы («по правилам льготы X ...»).
++9. Короткий ответ, простой язык, без канцелярита. Названия льгот давай по-русски с ивритским названием в скобках.`;
+ 
+ function norm(s: string): string {
+   return s.replace(/[֑-ׇ]/g, "").replace(/[‘’“”"'״׳`]/g, "").replace(/\s+/g, " ").trim();
+@@ -74,8 +88,28 @@
+   return out;
+ }
+ 
++const NUM = /(\d+(?:[.,]\d+)?)\s*(%|₪|шек|кв|дн|мес|лет)?/g;
++
++/** Числа из ответа, которых нет ни в материалах, ни в утверждениях: признак вывода «от себя» (сложили, посчитали, вспомнили). */
++export function unsupportedNumbers(answerRu: string, claims: ExpertAnswer["claims"], materials: Material[]): string[] {
++  const have = new Set<string>();
++  const grab = (t: string) => {
++    for (const m of t.matchAll(/\d+(?:[.,]\d+)?/g)) have.add(m[0].replace(",", "."));
++  };
++  for (const m of materials) grab(m.text), grab(m.checkedAt);
++  for (const c of claims) grab(c.quoteHe);
++  const out = new Set<string>();
++  for (const m of answerRu.matchAll(NUM)) {
++    const n = m[1].replace(",", ".");
++    if (m[2] === undefined && n.length < 3) continue; // «2 ребёнка», «1 января» без единицы не проверяем
++    if (!have.has(n)) out.add(m[0].trim());
++  }
++  return [...out];
++}
++
+ export interface ExpertResult {
+   answer: ExpertAnswer;
++  unsupported: string[];
+   droppedClaims: ExpertAnswer["claims"];
+   materials: Material[];
+ }
+@@ -97,7 +131,14 @@
+     `МАТЕРИАЛЫ (${materials.length}):`,
+     ...materials.map((m, i) => `--- [${i + 1}] slug=${m.slug} | город/юрисдикция: ${m.jurisdiction} | ${m.nameHe} | источник: ${m.sourceUrl} | проверено: ${m.checkedAt}\n${m.text}`),
+   ].join("\n\n");
+-  const raw = ExpertAnswer.parse(await llm.extractStructured({ system: SYSTEM, user, toolName: "save_answer", schema: ExpertAnswer }));
++  let raw: ExpertAnswer | undefined;
++  for (let attempt = 0; !raw; attempt++) {
++    try {
++      raw = ExpertAnswer.parse(await llm.extractStructured({ system: SYSTEM, user, toolName: "save_answer", schema: ExpertAnswer }));
++    } catch (e) {
++      if (attempt >= 1) throw e; // одна повторная попытка: модель иногда нарушает форму ответа
++    }
++  }
+   const corpus = new Map(materials.map((m) => [m.slug, norm(m.text)]));
+   const all = norm(materials.map((m) => m.text).join("\n"));
+   const kept: ExpertAnswer["claims"] = [];
+@@ -110,5 +151,5 @@
+   if ((raw.status === "answered" || raw.status === "needs_info") && kept.length === 0) {
+     answer = { ...answer, status: "no_data", answerRu: "В базе нет данных, которые я могу подтвердить цитатой из источника. " + "Лучше уточнить в Битуах Леуми или в муниципалитете." };
+   }
+-  return { answer, droppedClaims: dropped, materials };
++  return { answer, unsupported: unsupportedNumbers(answer.answerRu, kept, materials), droppedClaims: dropped, materials };
+ }

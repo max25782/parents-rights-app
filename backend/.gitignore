@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+data/
+bin/
+tessdata/
+src/rds/generated
+src/kb/generated
+*.tsbuildinfo

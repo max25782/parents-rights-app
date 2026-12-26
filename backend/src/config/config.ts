@@ -1,0 +1,59 @@
+import { z } from "zod";
+
+const bool = (def: "true" | "false") =>
+  z
+    .enum(["true", "false"])
+    .default(def)
+    .transform((v) => v === "true");
+
+const schema = z.object({
+  PORT: z.coerce.number().default(3001),
+  CORS_ORIGINS: z.string().default("http://localhost:3000"),
+  RDS_DATABASE_URL: z.string().min(1),
+  KB_DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().default("redis://localhost:6379"),
+  SUPABASE_URL: z.string().url(),
+  SUPABASE_JWT_SECRET: z.string().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().optional(),
+  /// локальный обход входа: только вместе с DEV_OWNER_ID. На проде оставлять false.
+  ALLOW_DEV_AUTH: bool("false"),
+  DEV_OWNER_ID: z.string().uuid().optional(),
+  REQUIRE_AAL2_FOR_UPLOAD: bool("true"),
+  ALLOW_OAUTH_WITHOUT_AAL2: bool("false"),
+  AWS_REGION: z.string().default("il-central-1"),
+  S3_BUCKET_DOCS: z.string().min(1),
+  S3_KMS_KEY_ID: z.string().optional(),
+  /// s3 — бакет. local — диск этого сервера, только для разработки без бакета.
+  STORAGE_DRIVER: z.enum(["s3", "local"]).default("s3"),
+  LOCAL_UPLOAD_DIR: z.string().min(1).default("data/uploads"),
+  MAX_UPLOAD_MB: z.coerce.number().positive().default(15),
+  RETENTION_DEFAULT_DAYS: z.coerce.number().int().positive().default(30),
+  /// сколько сообщений родитель может отправить за 24 часа: защита бюджета Bedrock
+  DAILY_MESSAGE_LIMIT: z.coerce.number().int().positive().default(100),
+  /// модель каждого агента; без неё агент не подключён и работает запасной вариант без LLM
+  MODEL_ROUTER: z.string().optional(),
+  MODEL_INTERVIEWER: z.string().optional(),
+  MODEL_READER: z.string().optional(),
+  MODEL_EXPERT: z.string().optional(),
+  /// несколько моделей через запятую: берётся самый строгий вердикт
+  MODEL_CHECKER: z.string().optional(),
+  MODEL_ADVOCATE: z.string().optional(),
+  /// отправитель писем (SES). Нет значения = письма не отправляются, только лог
+  MAIL_FROM: z.string().email().optional(),
+  SES_REGION: z.string().default("eu-central-1"),
+  /// адрес приложения для ссылок в письмах
+  APP_URL: z.string().url().default("http://localhost:3000"),
+});
+
+export type AppConfig = z.infer<typeof schema>;
+export const APP_CONFIG = Symbol("APP_CONFIG");
+
+/** Проверяем окружение при старте: лучше упасть сразу с понятной ошибкой, чем на первом запросе. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) {
+    const lines = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
+    throw new Error(`Некорректные переменные окружения:\n${lines}`);
+  }
+  return parsed.data;
+}

@@ -1,0 +1,17 @@
+.DS_Store
+node_modules/
+
+# secrets: only *.example files are committed
+.env
+.env.*
+!.env.example
+
+# local data and uploaded documents
+backend/data/
+kb-crawler/data/
+
+# unrelated nested repository
+backend/israel-workhunt/
+
+# editor and merge leftovers
+*.orig

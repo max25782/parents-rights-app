@@ -1,0 +1,191 @@
+// База знаний (Supabase Postgres). Пользовательских данных здесь нет.
+generator client {
+  provider            = "prisma-client"
+  moduleFormat        = "cjs"
+  importFileExtension = ""
+  output              = "../../src/kb/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum SourceKind {
+  HTML
+  PDF
+  MIXED
+}
+
+enum TrustLevel {
+  LAW
+  OFFICIAL
+  SECONDARY
+}
+
+enum PageStatus {
+  OK
+  GONE
+  ERROR
+  BLOCKED
+}
+
+enum DraftStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum Risk {
+  NORMAL
+  HIGH
+}
+
+enum BenefitStatus {
+  DRAFT
+  ACTIVE
+  RETIRED
+}
+
+/// Реестр источников: что и откуда обходим.
+model Source {
+  id             String     @id @default(uuid()) @db.Uuid
+  slug           String     @unique
+  name           String
+  authority      String // btl, moe, moh, tax, transport, municipality, iec, water, gas, law, ngo ...
+  topic          String // children-benefits, education, tax, arnona, electricity ...
+  wave           Int // 1, 2, 3
+  jurisdiction   String     @default("national") // national | код общины
+  trustLevel     TrustLevel @default(OFFICIAL)
+  kind           SourceKind @default(HTML)
+  entryUrls      String[]
+  allowPrefixes  String[] // ходим только по ссылкам с этими префиксами
+  maxDepth       Int        @default(2)
+  maxPages       Int        @default(200)
+  renderJs       Boolean    @default(false)
+  active         Boolean    @default(true)
+  /// true, пока человек не проверил robots.txt и условия использования
+  needsCuration  Boolean    @default(true)
+  robotsOk       Boolean?
+  tosCheckedAt   DateTime?
+  tosNote        String?
+  lastCrawledAt  DateTime?
+  pages          Page[]
+  documents      RawDocument[]
+}
+
+/// Состояние каждого URL: для условных запросов и обнаружения изменений.
+model Page {
+  id             String     @id @default(uuid()) @db.Uuid
+  sourceId       String     @db.Uuid
+  source         Source     @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  url            String
+  etag           String?
+  lastModified   String?
+  status         PageStatus @default(OK)
+  errorCount     Int        @default(0)
+  lastError      String?
+  lastSeenAt     DateTime   @default(now())
+  lastChangedAt  DateTime?
+  currentDocId   String?    @db.Uuid
+
+  @@unique([sourceId, url])
+}
+
+/// Снимок страницы. Новый снимок создаётся только если изменился нормализованный текст.
+model RawDocument {
+  id           String   @id @default(uuid()) @db.Uuid
+  sourceId     String   @db.Uuid
+  source       Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  url          String
+  fetchedAt    DateTime @default(now())
+  contentType  String
+  contentHash  String // sha256 нормализованного текста
+  blobKey      String // где лежит оригинал (S3 / диск)
+  title        String?
+  lang         String?  @default("he")
+  text         String
+  sections     Json // [{anchor, heading, text}]
+  needsOcr     Boolean  @default(false)
+  links        String[] // найденные ссылки, чтобы идти дальше по 304
+  extractedAt  DateTime?
+  drafts       RuleDraft[]
+
+  @@unique([sourceId, url, contentHash])
+  @@index([extractedAt])
+}
+
+model Benefit {
+  id        String          @id @default(uuid()) @db.Uuid
+  slug      String          @unique
+  nameHe    String
+  nameRu    String?
+  provider  String?
+  category  String?
+  jurisdiction String       @default("national")
+  status    BenefitStatus   @default(DRAFT)
+  versions  BenefitVersion[]
+  drafts    RuleDraft[]
+  channels  SubmissionChannel[]
+}
+
+model BenefitVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  benefitId   String   @db.Uuid
+  benefit     Benefit  @relation(fields: [benefitId], references: [id], onDelete: Cascade)
+  version     Int
+  validFrom   DateTime?
+  validTo     DateTime?
+  data        Json // суммы, документы, сроки, порядок обжалования
+  criteria    Json // json-logic условия права
+  sourceRefs  Json // url, anchor, цитата на иврите
+  approvedBy  String
+  approvedAt  DateTime @default(now())
+  chunks      KbChunk[]
+
+  @@unique([benefitId, version])
+}
+
+model RuleDraft {
+  id            String      @id @default(uuid()) @db.Uuid
+  benefitId     String?     @db.Uuid
+  benefit       Benefit?    @relation(fields: [benefitId], references: [id])
+  rawDocumentId String      @db.Uuid
+  rawDocument   RawDocument @relation(fields: [rawDocumentId], references: [id])
+  proposedSlug  String
+  proposed      Json
+  diff          Json?
+  /// поля, которые модель выдала без подтверждающей цитаты (отброшены)
+  droppedFields Json?
+  risk          Risk        @default(HIGH)
+  status        DraftStatus @default(PENDING)
+  createdAt     DateTime    @default(now())
+  reviewerId    String?
+  reviewedAt    DateTime?
+  note          String?
+
+  @@index([status])
+}
+
+model KbChunk {
+  id               String         @id @default(uuid()) @db.Uuid
+  benefitVersionId String         @db.Uuid
+  benefitVersion   BenefitVersion @relation(fields: [benefitVersionId], references: [id], onDelete: Cascade)
+  sectionAnchor    String?
+  contentHe        String
+  contentRu        String?
+  // размерность зависит от модели эмбеддингов; создаётся и запрашивается через raw SQL
+  embedding        Unsupported("vector(1024)")?
+}
+
+model SubmissionChannel {
+  id           String  @id @default(uuid()) @db.Uuid
+  benefitId    String  @db.Uuid
+  benefit      Benefit @relation(fields: [benefitId], references: [id], onDelete: Cascade)
+  jurisdiction String  @default("national")
+  kind         String // online | mail | branch | phone
+  url          String?
+  address      String?
+  formCode     String?
+  notes        String?
+}

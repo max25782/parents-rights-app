@@ -1,0 +1,14 @@
+# Локальная разработка. В бою: RDS Postgres, Supabase (база знаний + Auth), ElastiCache.
+services:
+  rds-postgres:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: rds }
+    ports: ["5433:5432"]
+  kb-postgres:
+    image: pgvector/pgvector:pg16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: kb }
+    ports: ["5434:5432"]
+    command: postgres -c shared_preload_libraries=vector
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]

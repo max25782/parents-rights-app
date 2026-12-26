@@ -1,0 +1,237 @@
+// Данные родителей. Живёт в RDS (приватная подсеть, шифрование KMS).
+// owner_id = id пользователя в Supabase Auth; других персональных данных родителя здесь нет.
+generator client {
+  provider            = "prisma-client"
+  moduleFormat        = "cjs"
+  importFileExtension = ""
+  output              = "../../src/rds/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum RetentionMode {
+  DEFAULT_30D
+  UNTIL_DATE
+  FOREVER
+}
+
+enum DocumentStatus {
+  UPLOADING
+  UPLOADED
+  PROCESSING
+  NEEDS_REVIEW
+  READY
+  FAILED
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+enum Verdict {
+  LIKELY
+  UNLIKELY
+  UNKNOWN
+}
+
+enum AppealStatus {
+  DRAFTING
+  READY
+  SUBMITTED
+  CLOSED
+}
+
+/// Настройка срока хранения документов и переписки. Нет строки = 30 дней.
+model OwnerSettings {
+  ownerId        String        @id @db.Uuid
+  retentionMode  RetentionMode @default(DEFAULT_30D)
+  keepUntil      DateTime?
+  /// когда родитель сам выбрал хранить дольше; без этого режим не меняется
+  consentAt      DateTime?
+  consentTextVer String?
+  updatedAt      DateTime      @updatedAt
+}
+
+model Child {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @db.Uuid
+  nickname    String
+  birthDate   DateTime @db.Date
+  /// факты о семье, названные родителем или подтверждённые по документам (ключи из каталога фактов, без текста документов)
+  facts       Json     @default("{}")
+  createdAt   DateTime @default(now())
+  diagnoses   Diagnosis[]
+  documents   Document[]
+  assessments EligibilityAssessment[]
+  reminders   Reminder[]
+  appeals     Appeal[]
+
+  @@index([ownerId])
+}
+
+model Diagnosis {
+  id                 String   @id @default(uuid()) @db.Uuid
+  childId            String   @db.Uuid
+  child              Child    @relation(fields: [childId], references: [id], onDelete: Cascade)
+  /// код из каталога фактов: adhd, autism, ...
+  code               String
+  name               String?
+  sourceDocumentId   String?  @db.Uuid
+  confirmedByParent  Boolean  @default(false)
+  createdAt          DateTime @default(now())
+}
+
+/// Загруженный документ. Файл лежит в S3, тут только метаданные и срок жизни.
+model Document {
+  id               String         @id @default(uuid()) @db.Uuid
+  ownerId          String         @db.Uuid
+  childId          String?        @db.Uuid
+  child            Child?         @relation(fields: [childId], references: [id], onDelete: SetNull)
+  s3Key            String         @unique
+  mime             String
+  sizeBytes        Int?
+  status           DocumentStatus @default(UPLOADING)
+  /// что за документ: medical, refusal, other (определяет читающий агент)
+  kind             String?
+  /// код причины, если разбор не удался (AGENT_NOT_CONNECTED, UNREADABLE, ...); текста документа тут нет
+  failureCode      String?
+  uploadedAt       DateTime       @default(now())
+  /// null = не удалять автоматически (только если родитель так выбрал)
+  expiresAt        DateTime?
+  /// 0 = не предупреждали, 1 = за 7 дней, 2 = за 2 дня
+  expiryNoticeStage Int          @default(0)
+  fields           ExtractedField[]
+
+  @@index([ownerId])
+  @@index([expiresAt])
+}
+
+model ExtractedField {
+  id              String   @id @default(uuid()) @db.Uuid
+  documentId      String   @db.Uuid
+  document        Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  fieldKey        String
+  value           String
+  page            Int?
+  quote           String?
+  ocrMatch        Boolean?
+  parentConfirmed Boolean  @default(false)
+}
+
+model Conversation {
+  id            String    @id @default(uuid()) @db.Uuid
+  ownerId       String    @db.Uuid
+  childId       String?   @db.Uuid
+  /// шаг интервью и накопленные факты; без текста документов
+  state         Json      @default("{}")
+  createdAt     DateTime  @default(now())
+  lastMessageAt DateTime  @default(now())
+  expiresAt     DateTime?
+  messages      Message[]
+
+  @@index([ownerId])
+  @@index([expiresAt])
+}
+
+model Message {
+  id             String       @id @default(uuid()) @db.Uuid
+  conversationId String       @db.Uuid
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           MessageRole
+  content        String
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+/// Оценка права. Ссылка на версию правила: через год можно показать, на чём основан ответ.
+model EligibilityAssessment {
+  id               String   @id @default(uuid()) @db.Uuid
+  childId          String   @db.Uuid
+  child            Child    @relation(fields: [childId], references: [id], onDelete: Cascade)
+  benefitSlug      String
+  benefitVersion   Int
+  verdict          Verdict
+  missingFacts     Json     @default("[]")
+  createdAt        DateTime @default(now())
+
+  @@index([childId])
+}
+
+model Reminder {
+  id        String    @id @default(uuid()) @db.Uuid
+  ownerId   String    @db.Uuid
+  childId   String?   @db.Uuid
+  child     Child?    @relation(fields: [childId], references: [id], onDelete: Cascade)
+  kind      String
+  dueAt     DateTime
+  payload   Json      @default("{}")
+  sentAt    DateTime?
+
+  @@index([ownerId])
+  @@index([dueAt])
+}
+
+model Appeal {
+  id                  String        @id @default(uuid()) @db.Uuid
+  ownerId             String        @db.Uuid
+  childId             String?       @db.Uuid
+  child               Child?        @relation(fields: [childId], references: [id], onDelete: Cascade)
+  benefitSlug         String?
+  refusalDocumentId   String?       @db.Uuid
+  deadline            DateTime?
+  status              AppealStatus  @default(DRAFTING)
+  createdAt           DateTime      @default(now())
+  drafts              AppealDraft[]
+
+  @@index([ownerId])
+}
+
+model AppealDraft {
+  id        String   @id @default(uuid()) @db.Uuid
+  appealId  String   @db.Uuid
+  appeal    Appeal   @relation(fields: [appealId], references: [id], onDelete: Cascade)
+  version   Int
+  text      String
+  createdAt DateTime @default(now())
+
+  @@unique([appealId, version])
+}
+
+/// Учёт вызовов агентов. Содержимого нет: только хэш входа.
+model AgentRun {
+  id             String   @id @default(uuid()) @db.Uuid
+  conversationId String?  @db.Uuid
+  agent          String
+  model          String
+  tokensIn       Int      @default(0)
+  tokensOut      Int      @default(0)
+  latencyMs      Int      @default(0)
+  inputHash      String?
+  createdAt      DateTime @default(now())
+}
+
+/// Журнал действий без содержимого и без персональных данных.
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  actorId   String?  @db.Uuid
+  action    String
+  entity    String?
+  entityId  String?
+  meta      Json?
+  at        DateTime @default(now())
+
+  @@index([actorId])
+}
+
+model DeletionRequest {
+  id          String    @id @default(uuid()) @db.Uuid
+  ownerId     String    @db.Uuid
+  requestedAt DateTime  @default(now())
+  completedAt DateTime?
+  steps       Json      @default("[]")
+}
