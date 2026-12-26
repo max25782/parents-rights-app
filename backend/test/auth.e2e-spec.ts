@@ -87,7 +87,7 @@ describe("Авторизация: регистрация, email, вход, 2FA, 
     const access = (await login().expect(200)).body.accessToken as string;
     await http().post("/api/documents/upload-url").set(bearer(access)).send({ mime: "application/pdf" }).expect(403).expect((r) => expect(r.body.code).toBe("MFA_REQUIRED"));
 
-    await http().post("/api/auth/totp/setup").set(bearer(access)).send({ password: "wrong password" }).expect(401);
+    await http().post("/api/auth/totp/setup").set(bearer(access)).send({ password: "wrong password" }).expect(400);
     const setup = await http().post("/api/auth/totp/setup").set(bearer(access)).send({ password: PASSWORD }).expect(200);
     expect(setup.body.qr).toMatch(/^data:image\/png/);
     totp = OTPAuth.URI.parse(setup.body.otpauthUrl) as OTPAuth.TOTP;

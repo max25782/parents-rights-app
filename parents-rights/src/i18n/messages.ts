@@ -152,4 +152,47 @@ export interface Messages {
   errorLoadDocuments: string;
   errorLoadRights: string;
   errorChildMissing: string;
+  errorAuth: string;
+  errorCredentials: string;
+  errorNotVerified: string;
+  errorTooMany: string;
+  errorCode: string;
+  errorLink: string;
+  errorMail: string;
+  auth: AuthMessages;
+}
+
+export interface AuthMessages {
+  email: string;
+  password: string;
+  newPassword: string;
+  passwordHint: string;
+  loginTitle: string;
+  registerTitle: string;
+  registerSubmit: string;
+  registerLink: string;
+  checkMail: string;
+  forgotTitle: string;
+  forgotLink: string;
+  forgotSubmit: string;
+  resetTitle: string;
+  resetSubmit: string;
+  passwordChanged: string;
+  verifyTitle: string;
+  verifySubmit: string;
+  emailVerified: string;
+  securityTitle: string;
+  totpWhy: string;
+  setupTotp: string;
+  scanHint: string;
+  openAuthenticator: string;
+  enableTotp: string;
+  recoveryHint: string;
+  recoverySaved: string;
+  verifyHint: string;
+  code: string;
+  confirm: string;
+  totpOn: string;
+  logout: string;
+  soon: string;
 }

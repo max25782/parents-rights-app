@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable } from "@nestjs/common";
 import { verify } from "argon2";
 import { randomBytes } from "node:crypto";
 import * as OTPAuth from "otpauth";
@@ -23,7 +23,8 @@ export class TotpService {
   async setup(userId: string, password: string) {
     const user = await this.db.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.totpEnabledAt) throw new ConflictException({ code: "TOTP_ALREADY_ENABLED" });
-    if (!(await verify(user.passwordHash, password))) throw new UnauthorizedException({ code: "INVALID_CREDENTIALS" });
+    // 400, а не 401: сессия действительна, клиенту не нужно выходить
+    if (!(await verify(user.passwordHash, password))) throw new BadRequestException({ code: "INVALID_CREDENTIALS" });
     const secret = new OTPAuth.Secret({ size: 20 }).base32;
     await this.db.user.update({ where: { id: userId }, data: { totpSecret: encrypt(secret, this.cfg.AUTH_ENCRYPTION_KEY) } });
     const otpauthUrl = this.totp(secret, user.email).toString();

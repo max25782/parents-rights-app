@@ -148,7 +148,7 @@ export function ChatView() {
   const [canRetry, setCanRetry] = useState(false);
   const [retryText, setRetryText] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [documents, setDocuments] = useState<ApiDocument[]>([]);
+  const [loadedDocuments, setDocuments] = useState<ApiDocument[]>([]);
   const [fields, setFields] = useState<Record<string, DocumentField[]>>({});
   const [ready, setReady] = useState(false);
   const [chatEpoch, setChatEpoch] = useState("");
@@ -199,7 +199,7 @@ export function ChatView() {
       ignoreScroll.current = false;
     });
     return () => cancelAnimationFrame(frame);
-  }, [messages, shown, pending, status, error, documents]);
+  }, [messages, shown, pending, status, error, loadedDocuments]);
 
   function finishTyping() {
     if (!typingRef.current) return;
@@ -264,7 +264,6 @@ export function ChatView() {
     const childId = child.childId;
     if (child.phase !== "ready" || !childId) return;
     let cancelled = false;
-    setDocuments([]);
     async function open(idForChild: string) {
       try {
         const stored = readConversationId(idForChild);
@@ -321,6 +320,8 @@ export function ChatView() {
     void showDocuments(childId, setDocuments, setFields).catch(() => undefined);
   }, [hasUserMessage, child.phase, child.childId]);
 
+  // при смене ребёнка не показываем документы предыдущего, пока грузятся новые
+  const documents = loadedDocuments.filter((row) => row.childId === child.childId);
   const reading = documents.some((document) => document.status === "UPLOADED" || document.status === "PROCESSING");
   useEffect(() => {
     const childId = child.childId;

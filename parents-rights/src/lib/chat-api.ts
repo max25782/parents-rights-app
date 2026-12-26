@@ -1,7 +1,8 @@
 import { apiLang } from "@/i18n/lang";
+import { ApiError, fail } from "@/lib/api-error";
+import { apiBase, authFetch } from "@/lib/auth-api";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001/api";
-const DEV_TOKEN = process.env.NEXT_PUBLIC_DEV_TOKEN;
+export { ApiError } from "@/lib/api-error";
 
 export interface ChatAction {
   type: "upload_document" | "open_appeals" | "open_rights" | "choose_child";
@@ -15,56 +16,10 @@ export interface ApiMessage {
   actions?: ChatAction[];
 }
 
-function headers(): HeadersInit {
-  return {
-    "Content-Type": "application/json",
-    "Accept-Language": apiLang(),
-    ...(DEV_TOKEN ? { Authorization: `Bearer ${DEV_TOKEN}` } : {}),
-  };
-}
-
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code?: string;
-
-  constructor(status: number, message: string, code?: string) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function errorCode(body: unknown): string | undefined {
-  if (!body || typeof body !== "object") return undefined;
-  const record = body as { code?: unknown; message?: unknown };
-  if (typeof record.code === "string") return record.code;
-  if (record.message && typeof record.message === "object") {
-    const nested = (record.message as { code?: unknown }).code;
-    if (typeof nested === "string") return nested;
-  }
-  return undefined;
-}
-
-async function fail(res: Response): Promise<ApiError> {
-  if (res.status === 401) return new ApiError(401, "", "INVALID_TOKEN");
-  const text = await res.text();
-  let code: string | undefined;
-  let message = "";
-  if (text) {
-    try {
-      const body = JSON.parse(text) as { message?: unknown };
-      code = errorCode(body);
-      if (typeof body.message === "string" && body.message.trim()) message = body.message;
-    } catch {
-      message = text;
-    }
-  }
-  return new ApiError(res.status, message, code);
-}
+const JSON_HEADERS = { "Content-Type": "application/json" };
 
 function apiUrl(path: string, query?: Record<string, string | undefined>): string {
-  const url = new URL(`${API_URL}${path}`);
+  const url = new URL(`${apiBase()}${path}`);
   url.searchParams.set("lang", apiLang());
   if (query) {
     for (const [key, value] of Object.entries(query)) {
@@ -75,9 +30,9 @@ function apiUrl(path: string, query?: Record<string, string | undefined>): strin
 }
 
 export async function createConversation(childId: string): Promise<string> {
-  const res = await fetch(`${API_URL}/conversations`, {
+  const res = await authFetch(`${apiBase()}/conversations`, {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ childId, lang: apiLang() }),
   });
   if (!res.ok) throw await fail(res);
@@ -86,7 +41,7 @@ export async function createConversation(childId: string): Promise<string> {
 }
 
 export async function listMessages(id: string): Promise<ApiMessage[]> {
-  const res = await fetch(`${API_URL}/conversations/${id}/messages`, { headers: headers() });
+  const res = await authFetch(`${apiBase()}/conversations/${id}/messages`);
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<ApiMessage[]>;
 }
@@ -127,9 +82,9 @@ export async function uploadDocument(file: File, childId: string): Promise<void>
   if (file.size === 0) throw new ApiError(400, "", "EMPTY_FILE");
   if (file.size > 15 * 1024 * 1024) throw new ApiError(413, "", "FILE_TOO_LARGE");
 
-  const ticketRes = await fetch(apiUrl("/documents/upload-url"), {
+  const ticketRes = await authFetch(apiUrl("/documents/upload-url"), {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ mime, childId }),
   });
   if (!ticketRes.ok) throw await fail(ticketRes);
@@ -138,34 +93,30 @@ export async function uploadDocument(file: File, childId: string): Promise<void>
   if (ticket.direct) {
     const form = new FormData();
     form.append("file", file);
-    const saved = await fetch(apiUrl(`/documents/${ticket.documentId}/content`), {
+    const saved = await authFetch(apiUrl(`/documents/${ticket.documentId}/content`), {
       method: "POST",
-      headers: {
-        "Accept-Language": apiLang(),
-        ...(DEV_TOKEN ? { Authorization: `Bearer ${DEV_TOKEN}` } : {}),
-      },
-      body: form,
+        body: form,
     });
     if (!saved.ok) throw await fail(saved);
   } else {
     const form = new FormData();
     for (const [key, value] of Object.entries(ticket.upload.fields)) form.append(key, value);
     form.append("file", file);
-    const saved = await fetch(ticket.upload.url, { method: "POST", body: form });
+    const saved = await window.fetch(ticket.upload.url, { method: "POST", body: form });
     if (!saved.ok) throw new ApiError(saved.status, "", "STORAGE_REJECTED");
   }
 
-  const confirmed = await fetch(apiUrl(`/documents/${ticket.documentId}/confirm`), {
+  const confirmed = await authFetch(apiUrl(`/documents/${ticket.documentId}/confirm`), {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
   });
   if (!confirmed.ok) throw await fail(confirmed);
 }
 
 export async function sendMessage(id: string, text: string): Promise<ApiMessage[]> {
-  const res = await fetch(`${API_URL}/conversations/${id}/messages`, {
+  const res = await authFetch(`${apiBase()}/conversations/${id}/messages`, {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ text, lang: apiLang() }),
   });
   if (!res.ok) throw await fail(res);
@@ -258,9 +209,9 @@ export async function sendMessageStream(id: string, text: string, onEvent: (even
 
   let res: Response;
   try {
-    res = await fetch(`${API_URL}/conversations/${id}/messages/stream`, {
+    res = await authFetch(`${apiBase()}/conversations/${id}/messages/stream`, {
       method: "POST",
-      headers: { ...headers(), Accept: "text/event-stream" },
+      headers: { ...JSON_HEADERS, Accept: "text/event-stream" },
       body: JSON.stringify({ text, lang: apiLang() }),
     });
   } catch {
@@ -364,21 +315,21 @@ export interface ChildSummary {
 }
 
 export async function getRights(childId?: string): Promise<RightsResponse> {
-  const res = await fetch(apiUrl("/rights", { childId }), { headers: headers() });
+  const res = await authFetch(apiUrl("/rights", { childId }));
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<RightsResponse>;
 }
 
 export async function listChildren(): Promise<ChildSummary[]> {
-  const res = await fetch(apiUrl("/children"), { headers: headers() });
+  const res = await authFetch(apiUrl("/children"));
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<ChildSummary[]>;
 }
 
 export async function createChild(input: { nickname: string; birthDate: string }): Promise<ChildSummary> {
-  const res = await fetch(apiUrl("/children"), {
+  const res = await authFetch(apiUrl("/children"), {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ nickname: input.nickname, birthDate: input.birthDate }),
   });
   if (!res.ok) throw await fail(res);
@@ -387,9 +338,9 @@ export async function createChild(input: { nickname: string; birthDate: string }
 
 /** Стирает сохранённые ответы о ребёнке. Имя, дата рождения и документы остаются. */
 export async function clearChildFacts(id: string): Promise<ChildSummary> {
-  const res = await fetch(apiUrl(`/children/${id}`), {
+  const res = await authFetch(apiUrl(`/children/${id}`), {
     method: "PATCH",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ clearFacts: true }),
   });
   if (!res.ok) throw await fail(res);
@@ -404,7 +355,7 @@ export interface Overview {
 }
 
 export async function getOverview(): Promise<Overview> {
-  const res = await fetch(apiUrl("/overview"), { headers: headers() });
+  const res = await authFetch(apiUrl("/overview"));
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<Overview>;
 }
@@ -427,23 +378,23 @@ export interface DocumentField {
 }
 
 export async function getDocumentFields(id: string): Promise<DocumentField[]> {
-  const res = await fetch(apiUrl(`/documents/${id}/fields`), { headers: headers() });
+  const res = await authFetch(apiUrl(`/documents/${id}/fields`));
   if (!res.ok) throw await fail(res);
   const body = (await res.json()) as { fields: DocumentField[] };
   return body.fields;
 }
 
 export async function confirmDocumentFields(id: string): Promise<void> {
-  const res = await fetch(apiUrl(`/documents/${id}/fields/confirm`), {
+  const res = await authFetch(apiUrl(`/documents/${id}/fields/confirm`), {
     method: "POST",
-    headers: headers(),
+    headers: JSON_HEADERS,
     body: JSON.stringify({ confirmAll: true }),
   });
   if (!res.ok) throw await fail(res);
 }
 
 export async function listDocuments(): Promise<ApiDocument[]> {
-  const res = await fetch(apiUrl("/documents"), { headers: headers() });
+  const res = await authFetch(apiUrl("/documents"));
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<ApiDocument[]>;
 }

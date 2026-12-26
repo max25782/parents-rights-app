@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowRight, ChevronRight, CircleAlert, Lock } from "lucide-react";
 
@@ -18,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 export function HomeView() {
   const { lang, t } = useLanguage();
+  const router = useRouter();
   const child = useChildSelection();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -33,7 +35,8 @@ export function HomeView() {
     try {
       const id = await createConversation(childId);
       writeConversationId(childId, id);
-      window.location.assign(`/chat?conversation=${id}`);
+      router.push(`/chat?conversation=${id}`);
+      setStarting(false);
     } catch (startError) {
       setErrorFallback("errorStartChat");
       setError(startError);
@@ -87,10 +90,10 @@ export function HomeView() {
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-14 shrink-0 items-center justify-between px-5">
         <span className="min-w-0 truncate text-[17px] font-bold">{t.appName}</span>
-        <span className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+        <Link href="/security" className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground" title={t.auth.securityTitle}>
           <Lock className="size-4" aria-hidden />
           {t.filesEncrypted}
-        </span>
+        </Link>
       </header>
 
       <main className="flex flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-5 pt-1 pb-3">

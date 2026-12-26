@@ -2,11 +2,12 @@ import { ApiError } from "@/lib/chat-api";
 import type { Messages } from "@/i18n/messages";
 
 export type ChildIssue = "childName" | "childDateFormat" | "childDateInvalid" | "childDateFuture" | "childDateOld";
+export type FormIssueKey = ChildIssue | "errorLink";
 
 export class FormIssue {
-  readonly issue: ChildIssue;
+  readonly issue: FormIssueKey;
 
-  constructor(issue: ChildIssue) {
+  constructor(issue: FormIssueKey) {
     this.issue = issue;
   }
 }
@@ -27,6 +28,12 @@ const BY_CODE: Record<string, TextKey> = {
   NO_TOKEN: "errorUnauthorized",
   INVALID_TOKEN: "errorUnauthorized",
   FAILED: "errorReply",
+  INVALID_CREDENTIALS: "errorCredentials",
+  EMAIL_NOT_VERIFIED: "errorNotVerified",
+  TOO_MANY_ATTEMPTS: "errorTooMany",
+  INVALID_CODE: "errorCode",
+  INVALID_LINK: "errorLink",
+  MAIL_FAILED: "errorMail",
 };
 
 export function messageFor(error: unknown, t: Messages, fallback: TextKey): string {

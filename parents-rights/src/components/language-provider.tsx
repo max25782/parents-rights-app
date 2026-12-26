@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { he } from "@/i18n/he";
 import { dirOf, isLang, LANG_COOKIE, LANG_STORAGE, setApiLang, type Lang } from "@/i18n/lang";
@@ -17,34 +17,46 @@ interface LanguageValue {
 
 const LanguageContext = createContext<LanguageValue | null>(null);
 
-function writeChoice(lang: Lang) {
+function applyChoice(lang: Lang) {
   document.documentElement.lang = lang;
   document.documentElement.dir = dirOf(lang);
   document.title = DICT[lang].appName;
   document.cookie = `${LANG_COOKIE}=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`;
+}
+
+function storedLang(): Lang | null {
   try {
-    localStorage.setItem(LANG_STORAGE, lang);
+    const stored = localStorage.getItem(LANG_STORAGE);
+    return isLang(stored) ? stored : null;
   } catch {
     // Приватный режим может запретить localStorage. Выбор остаётся в cookie.
+    return null;
   }
 }
 
+function subscribeStoredLang(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  return () => window.removeEventListener("storage", onChange);
+}
+
 export function LanguageProvider({ initialLang, children }: { initialLang: Lang; children: ReactNode }) {
-  const [lang, setLang] = useState<Lang>(initialLang);
+  const [chosen, setChosen] = useState<Lang | null>(null);
+  const stored = useSyncExternalStore(subscribeStoredLang, storedLang, () => null);
+  const lang = chosen ?? stored ?? initialLang;
   setApiLang(lang);
 
   useEffect(() => {
-    writeChoice(lang);
+    applyChoice(lang);
   }, [lang]);
 
-  useEffect(() => {
+  function setLang(next: Lang) {
+    setChosen(next);
     try {
-      const stored = localStorage.getItem(LANG_STORAGE);
-      if (isLang(stored)) setLang(stored);
+      localStorage.setItem(LANG_STORAGE, next);
     } catch {
-      // cookie уже задал язык
+      // см. storedLang
     }
-  }, []);
+  }
 
   const value: LanguageValue = { lang, t: DICT[lang], setLang };
 
