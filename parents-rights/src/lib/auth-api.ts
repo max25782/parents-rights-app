@@ -3,7 +3,7 @@ import { ApiError, errorCode, fail } from "@/lib/api-error";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001/api";
 /** Локальный обход входа (бэкенд: ALLOW_DEV_AUTH). Без этой переменной работает настоящий вход. */
-const DEV_TOKEN = process.env.NEXT_PUBLIC_DEV_TOKEN;
+const DEV_TOKEN = process.env.NEXT_PUBLIC_DEV_TOKEN || undefined;
 const LOOPBACK = ["localhost", "127.0.0.1"];
 
 export interface Me {

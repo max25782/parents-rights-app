@@ -1,10 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import pg from "pg";
-import { createDb } from "../src/db";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL ?? "postgresql://pgtest@localhost:54329/postgres";
 
@@ -20,9 +18,15 @@ export async function dbAvailable(): Promise<boolean> {
   }
 }
 
-export function resetDb() {
-  execFileSync("psql", [TEST_DB_URL, "-q", "-v", "ON_ERROR_STOP=1", "-f", path.join(__dirname, "schema.sql")], { stdio: "pipe" });
-  return createDb(TEST_DB_URL);
+/** Пересоздаёт схему тестовой базы. Через pg, чтобы не требовать psql на машине. */
+export async function resetSchema() {
+  const client = new pg.Client({ connectionString: TEST_DB_URL });
+  await client.connect();
+  try {
+    await client.query(readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
+  } finally {
+    await client.end();
+  }
 }
 
 export const fixture = (name: string) => readFileSync(path.join(__dirname, "fixtures", name));

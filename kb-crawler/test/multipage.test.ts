@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createDb } from "../src/db";
+import { CARD_ANCHOR } from "../src/search/card";
 import { extractPending } from "../src/extract/extract";
 import { MockLlm } from "../src/extract/llm";
 import type { ExtractionResult } from "../src/extract/schema";
 import { approveDraft, listDrafts, showDraft } from "../src/review/review";
-import { dbAvailable, resetDb } from "./helpers";
+import { dbAvailable, resetSchema, TEST_DB_URL } from "./helpers";
 
 const available = await dbAvailable();
 
@@ -27,7 +29,8 @@ const PAGES = {
 } as const;
 
 describe.skipIf(!available)("одна льгота на нескольких страницах", () => {
-  const db = resetDb();
+  const db = createDb(TEST_DB_URL);
+  beforeAll(resetSchema);
 
   async function addPage(p: { url: string; heading: string; text: string }, source: { id: string }) {
     const doc = await db.rawDocument.create({
@@ -102,7 +105,9 @@ describe.skipIf(!available)("одна льгота на нескольких с�
     const res = await approveDraft(db, d.id, "max");
     expect(res.version).toBe(1);
     const v = await db.benefitVersion.findFirstOrThrow({ include: { chunks: true } });
-    expect(v.chunks).toHaveLength(3);
+    // по чанку на страницу и отдельная карточка льготы
+    expect(v.chunks.filter((c) => c.sectionAnchor !== CARD_ANCHOR)).toHaveLength(3);
+    expect(v.chunks).toHaveLength(4);
     const urls = (v.sourceRefs as { url: string }[]).map((r) => r.url).sort();
     expect(urls).toEqual([PAGES.amounts.url, PAGES.apply.url, PAGES.overview.url].sort());
   });

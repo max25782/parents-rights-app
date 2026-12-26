@@ -1,4 +1,5 @@
-# Локальная разработка. В бою: RDS Postgres, Supabase (база знаний + Auth), ElastiCache.
+# Локальная разработка. В бою: RDS Postgres (данные родителей), Neon (база знаний), ElastiCache.
+# kb-postgres нужен, только если не хочется ходить в Neon при разработке.
 services:
   rds-postgres:
     image: postgres:16
