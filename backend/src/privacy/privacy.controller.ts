@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Put } from "@nestjs/common";
 import { z } from "zod";
-import { CurrentUser } from "../auth/auth.decorators";
+import { CurrentUser, RequireStrongAuth } from "../auth/auth.decorators";
 import type { AuthUser } from "../auth/auth.types";
 import { parse } from "../common/zod";
 import { APP_CONFIG, type AppConfig } from "../config/config";
@@ -39,6 +39,7 @@ export class PrivacyController {
   /** Удалить все данные и аккаунт. Тело {"confirm":"DELETE"} защищает от случайного вызова. */
   @Delete("my-data")
   @HttpCode(200)
+  @RequireStrongAuth()
   deleteMyData(@CurrentUser() user: AuthUser, @Body() body: unknown) {
     parse(DeleteBody, body);
     return this.deletion.deleteEverything(user.id);

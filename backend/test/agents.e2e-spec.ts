@@ -13,20 +13,14 @@ import { NOTIFIER } from "../src/privacy/notifier";
 import { RdsPrismaService } from "../src/rds/rds-prisma.service";
 import { RemindersService } from "../src/reminders/reminders.service";
 import { OBJECT_STORAGE } from "../src/storage/object-storage";
-import { FakeStorage, JWT_SECRET, KB_URL, RDS_URL, resetDatabases, servicesAvailable, SUPABASE_URL, TEST_REDIS_URL, token } from "./helpers";
+import { FakeStorage, KB_URL, resetDatabases, servicesAvailable, TEST_ENV, token } from "./helpers";
 
 const DAY = 86_400_000;
 const U1 = "33333333-3333-4333-8333-333333333333";
 const U2 = "44444444-4444-4444-8444-444444444444";
 const U3 = "55555555-5555-4555-8555-555555555555";
 
-Object.assign(process.env, {
-  RDS_DATABASE_URL: RDS_URL,
-  DATABASE_URL: KB_URL,
-  REDIS_URL: TEST_REDIS_URL,
-  SUPABASE_URL,
-  SUPABASE_JWT_SECRET: JWT_SECRET,
-  S3_BUCKET_DOCS: "test-bucket",
+Object.assign(process.env, TEST_ENV, {
   DAILY_MESSAGE_LIMIT: "10",
 });
 

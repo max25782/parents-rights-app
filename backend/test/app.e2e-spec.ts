@@ -5,25 +5,16 @@ import { AgentNotConnectedError, DOCUMENT_READER } from "../src/agents/contracts
 import { AppModule } from "../src/app.module";
 import { NoticeService } from "../src/privacy/notice.service";
 import { NOTIFIER } from "../src/privacy/notifier";
-import { SupabaseAdminService } from "../src/privacy/supabase-admin.service";
 import { SweeperService } from "../src/privacy/sweeper.service";
 import { RdsPrismaService } from "../src/rds/rds-prisma.service";
 import { OBJECT_STORAGE } from "../src/storage/object-storage";
-import { FakeStorage, JWT_SECRET, KB_URL, RDS_URL, resetDatabases, servicesAvailable, SUPABASE_URL, TEST_REDIS_URL, token } from "./helpers";
+import { FakeStorage, resetDatabases, servicesAvailable, TEST_ENV, token } from "./helpers";
 
 const DAY = 24 * 3600 * 1000;
 const USER_A = "11111111-1111-4111-8111-111111111111";
 const USER_B = "22222222-2222-4222-8222-222222222222";
 
-Object.assign(process.env, {
-  RDS_DATABASE_URL: RDS_URL,
-  DATABASE_URL: KB_URL,
-  REDIS_URL: TEST_REDIS_URL,
-  SUPABASE_URL,
-  SUPABASE_JWT_SECRET: JWT_SECRET,
-  S3_BUCKET_DOCS: "test-bucket",
-  MAX_UPLOAD_MB: "1",
-});
+Object.assign(process.env, TEST_ENV, { MAX_UPLOAD_MB: "1" });
 
 const waitFor = async (fn: () => Promise<boolean>, ms = 8000) => {
   const end = Date.now() + ms;
@@ -40,7 +31,6 @@ describe("API: вход, документы, переписка, срок хра
   let db: RdsPrismaService;
   const storage = new FakeStorage();
   const notified: { ownerId: string; count: number }[] = [];
-  const supabaseFake = { configured: false, deleted: [] as string[], async deleteUser(id: string) { this.deleted.push(id); } };
 
   let tokenA: string;
   let tokenA2: string;
@@ -60,7 +50,6 @@ describe("API: вход, документы, переписка, срок хра
       .overrideProvider(OBJECT_STORAGE).useValue(storage)
       .overrideProvider(DOCUMENT_READER).useValue({ read: () => Promise.reject(new AgentNotConnectedError("reader")) }) // не зависеть от локального OCR на машине
       .overrideProvider(NOTIFIER).useValue({ documentsExpiring: async (ownerId: string, i: { count: number }) => void notified.push({ ownerId, count: i.count }) })
-      .overrideProvider(SupabaseAdminService).useValue(supabaseFake)
       .compile();
     app = mod.createNestApplication();
     app.setGlobalPrefix("api");
@@ -130,7 +119,8 @@ describe("API: вход, документы, переписка, срок хра
     const list = await http().get("/api/documents").set(auth(tokenA)).expect(200);
     expect(list.body.map((d: { id: string }) => d.id)).toEqual([docId]);
     await http().get("/api/documents").set(auth(tokenB)).expect(200, []);
-    const dl = await http().get(`/api/documents/${docId}/download-url`).set(auth(tokenA)).expect(200);
+    await http().get(`/api/documents/${docId}/download-url`).set(auth(tokenA)).expect(403); // без второго фактора файл не отдаём
+    const dl = await http().get(`/api/documents/${docId}/download-url`).set(auth(tokenA2)).expect(200);
     expect(dl.body.url).toContain("download");
     await http().get(`/api/documents/${docId}/download-url`).set(auth(tokenB)).expect(404);
   });
@@ -227,10 +217,13 @@ describe("API: вход, документы, переписка, срок хра
 
     await http().delete("/api/privacy/my-data").set(auth(tokenB)).send({}).expect(400);
 
-    // Supabase не настроен: данные удалены, но аккаунт остался, запрос помечен незавершённым
-    const partial = await http().delete("/api/privacy/my-data").set(auth(tokenB)).send({ confirm: "DELETE" }).expect(200);
-    expect(partial.body.completed).toBe(false);
-    expect(partial.body.steps.map((s: { name: string; status: string }) => `${s.name}:${s.status}`)).toEqual(["s3:ok", "rds:ok", "supabase:skipped"]);
+    // без второго фактора удалить всё нельзя
+    const weak = await token(USER_B);
+    await http().delete("/api/privacy/my-data").set(auth(weak)).send({ confirm: "DELETE" }).expect(403);
+
+    const full = await http().delete("/api/privacy/my-data").set(auth(tokenB)).send({ confirm: "DELETE" }).expect(200);
+    expect(full.body.completed).toBe(true);
+    expect(full.body.steps.map((s: { name: string; status: string }) => `${s.name}:${s.status}`)).toEqual(["s3:ok", "rds:ok"]);
     expect(await db.child.count({ where: { ownerId: USER_B } })).toBe(0);
     expect(await db.diagnosis.count()).toBe(0);
     expect(await db.message.count({ where: { conversationId: convB.id } })).toBe(0);
@@ -238,11 +231,10 @@ describe("API: вход, документы, переписка, срок хра
     expect(await db.auditLog.count({ where: { actorId: USER_B } })).toBe(0); // связь журнала с человеком оборвана
     expect(await db.child.findUnique({ where: { id: childA.id } })).not.toBeNull(); // чужое на месте
 
-    // Supabase настроен: аккаунт тоже удаляется
-    supabaseFake.configured = true;
-    const full = await http().delete("/api/privacy/my-data").set(auth(tokenB)).send({ confirm: "DELETE" }).expect(200);
-    expect(full.body.completed).toBe(true);
-    expect(supabaseFake.deleted).toEqual([USER_B]);
+    // учётная запись удалена, старый токен больше не действует
+    expect(await db.user.findUnique({ where: { id: USER_B } })).toBeNull();
+    expect(await db.session.count({ where: { userId: USER_B } })).toBe(0);
+    await http().get("/api/documents").set(auth(tokenB)).expect(401);
     expect(await db.deletionRequest.count({ where: { ownerId: USER_B, completedAt: { not: null } } })).toBe(1);
   });
 });

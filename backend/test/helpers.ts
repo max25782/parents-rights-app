@@ -1,8 +1,11 @@
+import Redis from "ioredis";
 import { SignJWT } from "jose";
+import { randomUUID } from "node:crypto";
 import net from "node:net";
 import pg from "pg";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { JWT_AUDIENCE, JWT_ISSUER } from "../src/auth/jwt.strategy";
 import type { ObjectStorage, RetentionTag } from "../src/storage/object-storage";
 
 const PG_BASE = process.env.TEST_PG_BASE ?? "postgresql://pgtest@localhost:54329";
@@ -10,7 +13,16 @@ export const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? "redis://localhost:6
 export const RDS_URL = `${PG_BASE}/rds_test`;
 export const KB_URL = `${PG_BASE}/kb_test`;
 export const JWT_SECRET = "test-secret-test-secret-test-secret-123";
-export const SUPABASE_URL = "https://test-project.supabase.co";
+
+/** Общие переменные окружения интеграционных тестов. */
+export const TEST_ENV = {
+  RDS_DATABASE_URL: RDS_URL,
+  DATABASE_URL: KB_URL,
+  REDIS_URL: TEST_REDIS_URL,
+  AUTH_JWT_SECRET: JWT_SECRET,
+  AUTH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  S3_BUCKET_DOCS: "test-bucket",
+};
 
 async function run(url: string, sqlFile?: string) {
   const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 1500 });
@@ -48,14 +60,35 @@ export async function resetDatabases() {
   await admin.end();
   await run(RDS_URL, "rds-schema.sql");
   await run(KB_URL, "kb-schema.sql");
+  // счётчики попыток входа живут в Redis и не должны переходить между прогонами
+  const redis = new Redis(TEST_REDIS_URL);
+  const keys = await redis.keys("auth:rl:*");
+  if (keys.length) await redis.del(keys);
+  await redis.quit();
 }
 
-export async function token(sub: string, opts: { aal?: "aal1" | "aal2"; amr?: object[] } = {}) {
-  return new SignJWT({ aal: opts.aal ?? "aal1", amr: opts.amr ?? [{ method: "password" }], email: `${sub}@example.test` })
+/** Пользователь и его сессия в тестовой базе + access-токен, как после входа. */
+export async function token(sub: string, opts: { aal?: "aal1" | "aal2" } = {}) {
+  const sid = randomUUID();
+  const c = new pg.Client({ connectionString: RDS_URL });
+  await c.connect();
+  try {
+    await c.query(`INSERT INTO "User" ("id","email","passwordHash","emailVerifiedAt") VALUES ($1,$2,'-',$3) ON CONFLICT ("id") DO NOTHING`, [sub, `${sub}@example.test`, new Date().toISOString()]);
+    await c.query(`INSERT INTO "Session" ("id","userId","refreshHash","mfaAt","expiresAt") VALUES ($1,$2,$3,$4,$5)`, [
+      sid,
+      sub,
+      randomUUID(),
+      opts.aal === "aal2" ? new Date().toISOString() : null,
+      new Date(Date.now() + 3600_000).toISOString(),
+    ]);
+  } finally {
+    await c.end();
+  }
+  return new SignJWT({ sid })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(sub)
-    .setIssuer(`${SUPABASE_URL}/auth/v1`)
-    .setAudience("authenticated")
+    .setIssuer(JWT_ISSUER)
+    .setAudience(JWT_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime("1h")
     .sign(new TextEncoder().encode(JWT_SECRET));

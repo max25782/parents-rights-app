@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Get, NotFoundException, Param, P
 import { KnowledgeService } from "./knowledge.service";
 
 /**
- * Отладочные эндпоинты. Закрыт глобальным AuthGuard (Supabase JWT).
+ * Отладочные эндпоинты. Закрыт глобальным AuthGuard (JWT).
  * Агенты внутри бэкенда используют KnowledgeService напрямую, а не через HTTP.
  */
 @Controller("knowledge")

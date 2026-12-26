@@ -9,6 +9,7 @@ import { DocumentsModule } from "./documents/documents.module";
 import { HealthController } from "./health/health.controller";
 import { KnowledgeModule } from "./knowledge/knowledge.module";
 import { LlmModule } from "./llm/llm.module";
+import { MailModule } from "./mail/mail.module";
 import { OverviewModule } from "./overview/overview.module";
 import { PrivacyModule } from "./privacy/privacy.module";
 import { QueueModule } from "./queue/queue.module";
@@ -24,6 +25,7 @@ import { StorageModule } from "./storage/storage.module";
     RdsModule,
     LlmModule,
     StorageModule,
+    MailModule,
     AuthModule,
     KnowledgeModule,
     AgentsModule,
