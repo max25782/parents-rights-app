@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 
 import { AuthForm, AuthScreen } from "@/components/auth-form";
 import { BottomNav } from "@/components/bottom-nav";
+import { GoogleButton } from "@/components/google-button";
 import { useT } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
 import { messageFor } from "@/i18n/errors";
@@ -77,10 +78,12 @@ export function SecurityView() {
             <section key="setup" className="flex flex-col gap-3">
               <p className="text-[15px] leading-[22px]">{t.auth.totpWhy}</p>
               <AuthForm
-                fields={[{ name: "password", label: t.auth.password, type: "password", autoComplete: "current-password" }]}
+                fields={me.hasPassword ? [{ name: "password", label: t.auth.password, type: "password", autoComplete: "current-password" }] : []}
                 submitLabel={t.auth.setupTotp}
                 onSubmit={async ({ password }) => setSetup(await setupTotp(password))}
               />
+              {/* без пароля сервер требует свежий вход: эта кнопка даёт его */}
+              {!me.hasPassword && <GoogleButton />}
             </section>
           )
         ) : me && !me.mfaPassed ? (

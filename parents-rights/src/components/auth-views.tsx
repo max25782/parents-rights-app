@@ -1,18 +1,28 @@
 "use client";
 
 import Link from "next/link";
+import { useSyncExternalStore } from "react";
 
 import { AuthForm, AuthScreen } from "@/components/auth-form";
+import { GoogleButton } from "@/components/google-button";
 import { useT } from "@/components/language-provider";
-import { FormIssue } from "@/i18n/errors";
+import { FormIssue, messageFor } from "@/i18n/errors";
+import { ApiError } from "@/lib/api-error";
 import { forgotPassword, leaveTo, login, register, resetPassword, verifyEmail } from "@/lib/auth-api";
 
 const PASSWORD_MIN = 10;
 
 export function LoginView() {
   const t = useT();
+  // вход через Google возвращает сюда с кодом ошибки в #фрагменте
+  const failure = useSyncExternalStore(subscribeHash, hashError, () => null);
   return (
     <AuthScreen title={t.auth.loginTitle}>
+      {failure && (
+        <p role="alert" className="rounded-2xl border border-warning-border bg-warning px-4 py-3 text-[15px] leading-[22px]">
+          {messageFor(new ApiError(400, "", failure), t, "errorAuth")}
+        </p>
+      )}
       <AuthForm
         fields={[
           { name: "email", label: t.auth.email, type: "email", autoComplete: "email" },
@@ -24,6 +34,7 @@ export function LoginView() {
           leaveTo("/home");
         }}
       />
+      <GoogleButton />
       <AuthLink href="/forgot-password" label={t.auth.forgotLink} />
       <AuthLink href="/register" label={t.auth.registerLink} />
     </AuthScreen>
@@ -45,6 +56,7 @@ export function RegisterView() {
           return t.auth.checkMail;
         }}
       />
+      <GoogleButton />
       <AuthLink href="/login" label={t.signIn} />
     </AuthScreen>
   );
@@ -108,6 +120,15 @@ function AuthLink({ href, label }: { href: string; label: string }) {
       {label}
     </Link>
   );
+}
+
+function subscribeHash(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
+function hashError(): string | null {
+  return new URLSearchParams(window.location.hash.slice(1)).get("error");
 }
 
 function linkToken(): string {

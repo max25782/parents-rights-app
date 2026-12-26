@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ListChecks, Mail, MessageSquareText, Route, ShieldCheck, Smartphone, type LucideIcon } from "lucide-react";
 
+import { GoogleButton } from "@/components/google-button";
 import { useT } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -50,16 +51,14 @@ export function WelcomeView() {
         <p className="rounded-xl border bg-card px-3.5 py-2.5 text-[13px] leading-[18px] text-muted-foreground">{t.welcomeNote}</p>
 
         <div className="mt-auto flex flex-col gap-2.5">
-          {/* вход через Google и по телефону пока не подключён */}
+          {/* вход по телефону пока не подключён */}
           <Button asChild size="lg" className="h-[52px] text-base">
             <Link href="/register">
               <Mail aria-hidden />
               {t.continueEmail}
             </Link>
           </Button>
-          <Button type="button" variant="outline" size="lg" className="h-[52px] text-base" disabled>
-            {t.continueGoogle} ({t.auth.soon})
-          </Button>
+          <GoogleButton className="h-[52px] text-base" />
           <Button type="button" variant="outline" size="lg" className="h-[52px] text-base" disabled>
             <Smartphone aria-hidden />
             {t.continuePhone} ({t.auth.soon})

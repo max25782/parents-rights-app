@@ -34,6 +34,11 @@ const BY_CODE: Record<string, TextKey> = {
   INVALID_CODE: "errorCode",
   INVALID_LINK: "errorLink",
   MAIL_FAILED: "errorMail",
+  GOOGLE_FAILED: "errorGoogle",
+  GOOGLE_UNAVAILABLE: "errorGoogleOff",
+  GOOGLE_EMAIL_UNVERIFIED: "errorGoogle",
+  ACCOUNT_EXISTS: "errorAccountExists",
+  REAUTH_REQUIRED: "errorReauth",
 };
 
 export function messageFor(error: unknown, t: Messages, fallback: TextKey): string {

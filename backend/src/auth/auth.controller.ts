@@ -6,8 +6,9 @@ import { APP_CONFIG, type AppConfig } from "../config/config";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import type { MailLang } from "./auth-mail.service";
 import { CurrentUser, Public } from "./auth.decorators";
-import { AuthService, SESSION_TTL_MS, type SessionTokens } from "./auth.service";
+import { AuthService, type SessionTokens } from "./auth.service";
 import type { AuthUser } from "./auth.types";
+import { readCookie, REFRESH_COOKIE, sessionCookieOptions, setSessionCookie } from "./cookies";
 import { RateLimitService } from "./rate-limit.service";
 import { TotpService } from "./totp.service";
 
@@ -18,10 +19,9 @@ const RegisterBody = z.object({ email: Email, password: NewPassword });
 const EmailBody = z.object({ email: Email });
 const TokenBody = z.object({ token: z.string().min(1).max(100) });
 const ResetBody = TokenBody.extend({ password: NewPassword });
-const PasswordBody = z.object({ password: z.string().min(1).max(200) });
+const SetupBody = z.object({ password: z.string().max(200).optional() });
 const CodeBody = z.object({ code: z.string().trim().min(6).max(40) });
 
-export const REFRESH_COOKIE = "pr_refresh";
 const MINUTE = 60;
 
 @Controller("auth")
@@ -67,15 +67,15 @@ export class AuthController {
   @Post("refresh")
   @HttpCode(200)
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.issue(res, await this.auth.refresh(refreshCookie(req)));
+    return this.issue(res, await this.auth.refresh(readCookie(req, REFRESH_COOKIE)));
   }
 
   @Public()
   @Post("logout")
   @HttpCode(204)
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    await this.auth.logout(refreshCookie(req));
-    res.clearCookie(REFRESH_COOKIE, this.cookieOptions());
+    await this.auth.logout(readCookie(req, REFRESH_COOKIE));
+    res.clearCookie(REFRESH_COOKIE, sessionCookieOptions(this.cfg));
   }
 
   @Public()
@@ -100,17 +100,17 @@ export class AuthController {
 
   @Get("me")
   async me(@CurrentUser() user: AuthUser) {
-    const found = await this.db.user.findUnique({ where: { id: user.id }, select: { email: true, totpEnabledAt: true } });
-    return { email: found?.email ?? null, totpEnabled: Boolean(found?.totpEnabledAt), mfaPassed: user.aal === "aal2" };
+    const found = await this.db.user.findUnique({ where: { id: user.id }, select: { email: true, totpEnabledAt: true, passwordHash: true } });
+    return { email: found?.email ?? null, hasPassword: Boolean(found?.passwordHash), totpEnabled: Boolean(found?.totpEnabledAt), mfaPassed: user.aal === "aal2" };
   }
 
   @Post("totp/setup")
   @HttpCode(200)
   async setupTotp(@CurrentUser() user: AuthUser, @Body() body: unknown) {
-    requireSession(user);
-    const { password } = parse(PasswordBody, body);
+    const sessionId = requireSession(user);
+    const { password } = parse(SetupBody, body);
     await this.limits.hit("totp", user.id, 10, 5 * MINUTE);
-    return this.totp.setup(user.id, password);
+    return this.totp.setup(user.id, sessionId, password);
   }
 
   @Post("totp/enable")
@@ -133,18 +133,9 @@ export class AuthController {
   }
 
   private issue(res: Response, tokens: SessionTokens) {
-    res.cookie(REFRESH_COOKIE, tokens.refreshToken, { ...this.cookieOptions(), maxAge: SESSION_TTL_MS });
+    setSessionCookie(res, this.cfg, tokens.refreshToken);
     return { accessToken: tokens.accessToken };
   }
-
-  private cookieOptions() {
-    return { httpOnly: true, sameSite: "strict" as const, secure: this.cfg.APP_URL.startsWith("https:"), path: "/api/auth" };
-  }
-}
-
-function refreshCookie(req: Request): string | undefined {
-  const prefix = `${REFRESH_COOKIE}=`;
-  return req.headers.cookie?.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix))?.slice(prefix.length);
 }
 
 function requireSession(user: AuthUser): string {

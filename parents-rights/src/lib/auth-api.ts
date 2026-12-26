@@ -8,6 +8,7 @@ const LOOPBACK = ["localhost", "127.0.0.1"];
 
 export interface Me {
   email: string | null;
+  hasPassword: boolean;
   totpEnabled: boolean;
   mfaPassed: boolean;
 }
@@ -51,6 +52,11 @@ export async function authFetch(url: string, init: RequestInit = {}): Promise<Re
   return res;
 }
 
+/** Переход, а не fetch: дальше браузер идёт на страницу Google и возвращается с cookie сессии. */
+export function startGoogleLogin(): void {
+  window.location.assign(new URL(`${apiBase()}/auth/google`, window.location.origin));
+}
+
 export async function register(email: string, password: string): Promise<void> {
   await post("/auth/register", { email, password });
 }
@@ -85,7 +91,7 @@ export async function getMe(): Promise<Me> {
   return res.json() as Promise<Me>;
 }
 
-export async function setupTotp(password: string): Promise<TotpSetup> {
+export async function setupTotp(password?: string): Promise<TotpSetup> {
   return (await postSigned("/auth/totp/setup", { password })).json() as Promise<TotpSetup>;
 }
 

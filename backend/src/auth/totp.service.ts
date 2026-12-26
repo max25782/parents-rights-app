@@ -10,6 +10,8 @@ import { decrypt, encrypt, sha256 } from "./crypto";
 
 const PERIOD = 30;
 const RECOVERY_CODES = 10;
+/** без пароля (вход через Google) 2FA подключают только сразу после входа */
+const FRESH_SESSION_MS = 10 * 60 * 1000;
 
 @Injectable()
 export class TotpService {
@@ -20,11 +22,10 @@ export class TotpService {
   ) {}
 
   /** Новый секрет. 2FA включится только после enable с кодом из приложения. */
-  async setup(userId: string, password: string) {
+  async setup(userId: string, sessionId: string, password: string | undefined) {
     const user = await this.db.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.totpEnabledAt) throw new ConflictException({ code: "TOTP_ALREADY_ENABLED" });
-    // 400, а не 401: сессия действительна, клиенту не нужно выходить
-    if (!(await verify(user.passwordHash, password))) throw new BadRequestException({ code: "INVALID_CREDENTIALS" });
+    await this.confirmOwner(user.passwordHash, sessionId, password);
     const secret = new OTPAuth.Secret({ size: 20 }).base32;
     await this.db.user.update({ where: { id: userId }, data: { totpSecret: encrypt(secret, this.cfg.AUTH_ENCRYPTION_KEY) } });
     const otpauthUrl = this.totp(secret, user.email).toString();
@@ -54,6 +55,16 @@ export class TotpService {
     const ok = /^\d{6}$/.test(code) ? await this.acceptCode(userId, user.totpSecret, code) : await this.useRecoveryCode(userId, code);
     if (!ok) throw new BadRequestException({ code: "INVALID_CODE" });
     await this.db.session.update({ where: { id: sessionId }, data: { mfaAt: new Date() } });
+  }
+
+  /** Чтобы чужой с открытой сессией не привязал свой телефон. 400, а не 401: выходить клиенту не нужно. */
+  private async confirmOwner(passwordHash: string | null, sessionId: string, password: string | undefined): Promise<void> {
+    if (passwordHash) {
+      if (!password || !(await verify(passwordHash, password))) throw new BadRequestException({ code: "INVALID_CREDENTIALS" });
+      return;
+    }
+    const session = await this.db.session.findUniqueOrThrow({ where: { id: sessionId } });
+    if (Date.now() - session.createdAt.getTime() > FRESH_SESSION_MS) throw new BadRequestException({ code: "REAUTH_REQUIRED" });
   }
 
   private totp(secret: string, email: string) {

@@ -223,6 +223,10 @@ export const he: Messages = {
   errorCode: "קוד שגוי.",
   errorLink: "הקישור לא תקף או שפג תוקפו.",
   errorMail: "לא הצלחנו לשלוח מכתב. נסו מאוחר יותר.",
+  errorGoogle: "הכניסה עם Google לא הצליחה. נסו שוב.",
+  errorGoogleOff: "כניסה עם Google אינה מוגדרת כרגע.",
+  errorAccountExists: "כבר יש חשבון עם כתובת הדוא״ל הזו. היכנסו עם הסיסמה.",
+  errorReauth: "כדי לבצע את הפעולה, היכנסו שוב עם Google.",
   auth: {
     email: "דוא״ל",
     password: "סיסמה",

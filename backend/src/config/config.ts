@@ -6,6 +6,12 @@ const bool = (def: "true" | "false") =>
     .default(def)
     .transform((v) => v === "true");
 
+/** пустая строка в .env означает «не задано» */
+const optional = z
+  .string()
+  .optional()
+  .transform((v) => v || undefined);
+
 const schema = z.object({
   PORT: z.coerce.number().default(3001),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
@@ -44,6 +50,11 @@ const schema = z.object({
   MODEL_ADVOCATE: z.string().optional(),
   /// отправитель писем (SES). Нет значения = письма не отправляются, только лог
   MAIL_FROM: z.string().email().optional(),
+  /// вход через Google; без обоих значений он выключен
+  GOOGLE_CLIENT_ID: optional,
+  GOOGLE_CLIENT_SECRET: optional,
+  /// ровно этот адрес должен быть в Authorized redirect URIs клиента Google
+  GOOGLE_REDIRECT_URI: z.string().url().default("http://localhost:3001/api/auth/google/callback"),
   SES_REGION: z.string().default("eu-central-1"),
   /// адрес приложения для ссылок в письмах
   APP_URL: z.string().url().default("http://localhost:3000"),

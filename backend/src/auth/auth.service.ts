@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, UnauthorizedException } from "@nestjs/common";
 import { hash, verify } from "argon2";
 import { SignJWT } from "jose";
 import type { AuthTokenKind } from "../rds/generated/client";
@@ -7,6 +7,7 @@ import { AuditService } from "../privacy/audit.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import { AuthMailService, type MailLang } from "./auth-mail.service";
 import { randomToken, sha256 } from "./crypto";
+import type { GoogleProfile } from "./google.client";
 import { JWT_AUDIENCE, JWT_ISSUER } from "./jwt.strategy";
 
 const HOUR = 3600 * 1000;
@@ -52,12 +53,45 @@ export class AuthService {
     if (!user || !matches) throw new UnauthorizedException({ code: "INVALID_CREDENTIALS" });
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: "EMAIL_NOT_VERIFIED" });
 
-    await this.db.session.deleteMany({ where: { userId: user.id, expiresAt: { lte: new Date() } } });
+    return this.startSession(user.id);
+  }
+
+  /** Вход через Google это только первый фактор: для документов всё равно нужен TOTP. */
+  async loginWithGoogle(profile: GoogleProfile): Promise<SessionTokens> {
+    if (!profile.emailVerified) throw new ForbiddenException({ code: "GOOGLE_EMAIL_UNVERIFIED" });
+    const linked = await this.db.user.findUnique({ where: { googleSub: profile.sub } });
+    return this.startSession(linked?.id ?? (await this.linkGoogle(profile)));
+  }
+
+  private async linkGoogle({ sub, email, hostedDomain }: GoogleProfile): Promise<string> {
+    const existing = await this.db.user.findUnique({ where: { email } });
+    if (!existing) {
+      const user = await this.db.user.create({ data: { email, googleSub: sub, emailVerifiedAt: new Date() } });
+      await this.audit.log(user.id, "account.registered", "User", user.id);
+      return user.id;
+    }
+    // привязываем к старой записи, только если Google сам владеет адресом (Gmail или Workspace)
+    const isAuthoritative = email.endsWith("@gmail.com") || Boolean(hostedDomain);
+    if (!isAuthoritative || existing.googleSub) throw new ConflictException({ code: "ACCOUNT_EXISTS" });
+    // неподтверждённую запись мог заранее создать чужой: его пароль и ссылки убираем
+    const takeover = existing.emailVerifiedAt ? {} : { passwordHash: null, emailVerifiedAt: new Date() };
+    await this.db.$transaction([
+      this.db.user.update({ where: { id: existing.id }, data: { googleSub: sub, ...takeover } }),
+      ...(existing.emailVerifiedAt
+        ? []
+        : [this.db.session.deleteMany({ where: { userId: existing.id } }), this.db.authToken.deleteMany({ where: { userId: existing.id } })]),
+    ]);
+    await this.audit.log(existing.id, "account.google-linked", "User", existing.id);
+    return existing.id;
+  }
+
+  private async startSession(userId: string): Promise<SessionTokens> {
+    await this.db.session.deleteMany({ where: { userId, expiresAt: { lte: new Date() } } });
     const refreshToken = randomToken();
     const session = await this.db.session.create({
-      data: { userId: user.id, refreshHash: sha256(refreshToken), expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
+      data: { userId, refreshHash: sha256(refreshToken), expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
     });
-    return { accessToken: await this.sign(user.id, session.id), refreshToken };
+    return { accessToken: await this.sign(userId, session.id), refreshToken };
   }
 
   /** Refresh-токен одноразовый: каждый обмен выдаёт новый. Срок сессии не продлевается. */

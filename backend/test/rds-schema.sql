@@ -115,3 +115,8 @@ ALTER TABLE "AuthToken" ADD CONSTRAINT "AuthToken_userId_fkey" FOREIGN KEY ("use
 
 -- AddForeignKey
 ALTER TABLE "RecoveryCode" ADD CONSTRAINT "RecoveryCode_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Вход через Google: у такой учётной записи может не быть пароля
+ALTER TABLE "User" ALTER COLUMN "passwordHash" DROP NOT NULL;
+ALTER TABLE "User" ADD COLUMN "googleSub" TEXT;
+CREATE UNIQUE INDEX "User_googleSub_key" ON "User"("googleSub");

@@ -230,6 +230,10 @@ export const ru: Messages = {
   errorCode: "Неверный код.",
   errorLink: "Ссылка недействительна или устарела.",
   errorMail: "Не удалось отправить письмо. Попробуйте позже.",
+  errorGoogle: "Не получилось войти через Google. Попробуйте ещё раз.",
+  errorGoogleOff: "Вход через Google сейчас не настроен.",
+  errorAccountExists: "Учётная запись с этим email уже есть. Войдите с паролем.",
+  errorReauth: "Для этого действия войдите через Google ещё раз.",
   auth: {
     email: "Email",
     password: "Пароль",

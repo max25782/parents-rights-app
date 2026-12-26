@@ -159,6 +159,10 @@ export interface Messages {
   errorCode: string;
   errorLink: string;
   errorMail: string;
+  errorGoogle: string;
+  errorGoogleOff: string;
+  errorAccountExists: string;
+  errorReauth: string;
   auth: AuthMessages;
 }
 

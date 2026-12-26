@@ -32,6 +32,7 @@ npm run start:dev           # http://localhost:3001/api/health
 - `DATABASE_URL`: база знаний в Neon, pooled-строка (хост с `-pooler`). `DIRECT_URL`: прямая строка, нужна только для `prisma migrate`.
 - `AUTH_JWT_SECRET`: не короче 32 символов (`openssl rand -base64 48`).
 - `AUTH_ENCRYPTION_KEY`: 32 байта в base64 (`openssl rand -base64 32`), шифрует TOTP-секреты. Смена ключа отключит всем второй фактор.
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`: вход через Google (необязательно). Redirect URI в Google Cloud Console должен совпадать буква в букву; локально открывайте фронтенд как `localhost:3000`, не `127.0.0.1`.
 - `MAIL_FROM`: адрес отправителя SES. Без него (только не в production) ссылки подтверждения пишутся в лог.
 - `REQUIRE_AAL2_FOR_UPLOAD=true`: документы и удаление данных только после второго фактора (действует 12 часов).
 - `S3_KMS_KEY_ID`: ключ для SSE-KMS.
@@ -44,6 +45,7 @@ npm run start:dev           # http://localhost:3001/api/health
 | GET | `/health` | проверка живости (public) |
 | POST | `/auth/register`, `/auth/verify-email`, `/auth/login`, `/auth/refresh`, `/auth/logout` | учётная запись и сессия (access 15 мин, refresh в httpOnly cookie 30 дней) |
 | POST | `/auth/forgot-password`, `/auth/reset-password` | восстановление пароля |
+| GET | `/auth/google`, `/auth/google/callback` | вход через Google (первый фактор; TOTP всё равно нужен) |
 | GET/POST | `/auth/me`, `/auth/totp/setup`, `/auth/totp/enable`, `/auth/totp/verify` | второй фактор и резервные коды |
 | GET | `/overview` | сводка для главного экрана: шаги, документы на проверке, число вероятных прав, ближайший срок |
 | POST/GET/PATCH/DELETE | `/children`, `/children/:id` | профили детей (до 10); факты проходят `sanitizeFacts` |
