@@ -262,7 +262,7 @@ describe("Платформа агентов: интервью, права, по�
 
     await http().delete(`/api/children/${child.id}/memory`).set(auth(t2)).expect(403);
     const kept = await db.child.findUniqueOrThrow({ where: { id: child.id } });
-    expect(kept.facts).toEqual({ residence: "haifa", disability_percent: 50, diagnosis: "adhd" });
+    expect(kept.facts).toMatchObject({ residence: "haifa", disability_percent: 50, diagnosis: "adhd", diagnoses: ["adhd"] });
 
     const forgotten = await http().delete(`/api/children/${child.id}/memory`).set(auth(t1mfa)).expect(200);
     expect(forgotten.body.nickname).toBe("נועה");
@@ -350,7 +350,15 @@ describe("Платформа агентов: интервью, права, по�
 
   t("ответ LLM: проверяющий одобрил -> показываем; отклонил дважды -> закрыто", async () => {
     const profile = { facts: {}, childId: null };
-    const mk = (txt: string): ExpertOutput => ({ status: "answered", answerRu: txt, missingInfo: [], evidence: [], sources: [], origin: "llm" });
+    const mk = (txt: string): ExpertOutput => ({
+      status: "answered",
+      answerRu: txt,
+      missingInfo: [],
+      evidence: [],
+      sources: [{ slug: "disabled-child", url: "https://example.test/benefit", quote: "1 500" }],
+      claims: [{ text: txt, slug: "disabled-child", quoteHe: "1 500" }],
+      origin: "llm",
+    });
     const ok = await answerChecked({ answer: async () => mk("Хороший ответ.") }, { check: async () => approve }, { question: "q", profile });
     expect(ok.text).toContain("Хороший ответ");
     let calls = 0;
