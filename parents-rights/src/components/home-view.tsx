@@ -103,7 +103,7 @@ export function HomeView() {
           <p className="text-[15px] leading-[22px] text-muted-foreground">{t.homeLead}</p>
         </section>
 
-        <ChildGate selection={child} withProfile />
+        <ChildGate selection={child} withProfile onChanged={() => setDocumentsTick((tick) => tick + 1)} />
         {error !== null && (
           <p role="alert" className="rounded-2xl border border-warning-border bg-warning px-4 py-3 text-[15px] leading-[22px]">
             {messageFor(error, t, errorFallback)}

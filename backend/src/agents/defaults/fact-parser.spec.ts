@@ -2,8 +2,11 @@ import { extractFactsRules } from "./fact-parser";
 
 describe("extractFactsRules", () => {
   it("возраст и диагноз рядом со знаками препинания (регрессия: \\b не видит кириллицу)", () => {
-    expect(extractFactsRules("Здравствуйте, ребёнку 8 лет, у него СДВГ", []).facts).toMatchObject({ child_age_years: 8, diagnosis: "adhd" });
+    expect(extractFactsRules("Здравствуйте, ребёнку 8 лет, у него СДВГ", []).facts).toMatchObject({ child_age_years: 8, diagnosis: "adhd", diagnoses: ["adhd"] });
     expect(extractFactsRules("ему 14 лет.", []).facts.child_age_years).toBe(14);
+  });
+  it("несколько известных диагнозов в одном сообщении сохраняются все", () => {
+    expect(extractFactsRules("у ребёнка СДВГ и аутизм", []).facts).toMatchObject({ diagnosis: "adhd", diagnoses: ["adhd", "autism"] });
   });
   it("да/нет с запятой и без", () => {
     expect(extractFactsRules("да, постоянно", ["needs_constant_supervision"]).facts.needs_constant_supervision).toBe(true);

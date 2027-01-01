@@ -361,6 +361,36 @@ export async function forgetChild(id: string): Promise<ChildSummary> {
   return res.json() as Promise<ChildSummary>;
 }
 
+export async function updateChild(
+  id: string,
+  input: { nickname?: string; birthDate?: string; facts?: Record<string, unknown>; replaceFacts?: boolean },
+): Promise<ChildSummary> {
+  const res = await authFetch(apiUrl(`/children/${id}`), {
+    method: "PATCH",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await fail(res);
+  return res.json() as Promise<ChildSummary>;
+}
+
+export async function addDiagnosis(id: string, code: string): Promise<ChildDiagnosis> {
+  const res = await authFetch(apiUrl(`/children/${id}/diagnoses`), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ code }),
+  });
+  if (!res.ok) throw await fail(res);
+  return res.json() as Promise<ChildDiagnosis>;
+}
+
+export async function removeDiagnosis(id: string, diagnosisId: string): Promise<void> {
+  const res = await authFetch(apiUrl(`/children/${id}/diagnoses/${diagnosisId}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) throw await fail(res);
+}
+
 export interface Overview {
   children: number;
   conversation: { started: boolean };

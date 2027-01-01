@@ -67,8 +67,15 @@ export const ru: Messages = {
   forgetting: "Удаляем…",
   forgetAsk: "Удалить разговор, ответы, диагнозы и документы ребёнка? Останутся только имя и дата рождения. Вернуть удалённое нельзя.",
   forgetYes: "Удалить всё",
+  change: "Изменить",
   cancel: "Отмена",
   cleared: "Удалено. Остались только имя и дата рождения.",
+  fieldUnknown: "Не указано",
+  diagnosisLabel: "Диагноз",
+  cityLabel: "Город",
+  disabilityLabel: "Процент инвалидности",
+  supervisionLabel: "Присмотр",
+  educationLabel: "Обучение",
   ageLine: (years, formatted) => {
     const mod10 = years % 10;
     const mod100 = years % 100;

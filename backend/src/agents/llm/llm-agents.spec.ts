@@ -138,21 +138,45 @@ describe("эксперт + проверяющий в конвейере", () => 
     const r = await answerChecked(expert, checker, { question: "арнона?", profile });
     expect(r.status).toBe("answered");
     expect(r.text).toContain("до 33%");
+    expect(r.text).toContain("עד 33%");
+    expect(r.text).toContain("https://x.test");
   });
   it("отклонено, после пересмотра одобрено", async () => {
     let experts = 0;
     let checks = 0;
-    const { expert, checker } = mk((c) => (c.agent === "expert" ? answered(++experts === 1 ? "Скидка до 66%." : "Скидка до 33%.") : ++checks === 1 ? reject : approve));
+    const { expert, checker } = mk((c) => {
+      if (c.agent !== "expert") return ++checks === 1 ? reject : approve;
+      experts += 1;
+      return experts === 1
+        ? { status: "answered", answerRu: "Скидка до 66%.", claims: [{ text: "до 66%", slug: "arnona", quoteHe: "עד 33%" }], missingInfo: [] }
+        : answered("Скидка до 33%.");
+    });
     const r = await answerChecked(expert, checker, { question: "q", profile });
     expect(r.revised).toBe(true);
     expect(r.text).toContain("33%");
     expect(r.text).not.toContain("66");
   });
   it("число вне доказательств отклоняется кодом, после двух попыток fail closed", async () => {
-    const { expert, checker } = mk((c) => (c.agent === "expert" ? answered("Скидка до 66%.") : approve));
+    const { expert, checker } = mk((c) => (c.agent === "expert" ? { status: "answered", answerRu: "Скидка до 66%.", claims: [{ text: "до 66%", slug: "arnona", quoteHe: "עד 33%" }], missingInfo: [] } : approve));
     const r = await answerChecked(expert, checker, { question: "q", profile });
     expect(r.status).toBe("fail_closed");
     expect(r.text).not.toContain("66");
+  });
+  it("черновик с отклонённым утверждением не показывает это утверждение", async () => {
+    const { expert, checker } = mk((c) => (c.agent === "expert"
+      ? { status: "answered", answerRu: "Скидка до 33%. И ещё бесплатный проезд.", claims: [{ text: "до 33%", slug: "arnona", quoteHe: "עד 33%" }, { text: "бесплатный проезд", slug: "arnona", quoteHe: "נסיעה חינם לכולם" }], missingInfo: [] }
+      : approve));
+    const r = await answerChecked(expert, checker, { question: "q", profile });
+    expect(r.text).toContain("до 33%");
+    expect(r.text).not.toContain("бесплатный проезд");
+    expect(r.text).not.toContain("И ещё");
+  });
+  it("если ни одно утверждение не прошло, родителю уходит сообщение о непроверенных данных", async () => {
+    const { expert, checker } = mk((c) => (c.agent === "expert" ? answered("Скидка 90%.", "הנחה של 90 אחוז לכולם") : approve));
+    const r = await answerChecked(expert, checker, { question: "q", profile });
+    expect(r.status).toBe("no_data");
+    expect(r.text).toContain("В базе нет данных");
+    expect(r.text).not.toContain("90");
   });
   it("проверяющий упал или не подключён: fail closed, а не непроверенный ответ", async () => {
     const down = mk((c) => { if (c.agent === "checker") throw new Error("Too many tokens per day"); return answered("Скидка до 33%."); });
@@ -180,6 +204,56 @@ describe("SmartRightsExpert", () => {
     const models = { expert: ["m"], checker: ["c"] };
     expect(await pick(models, "какая скидка на арнону в Хайфе?")).toBe("МОДЕЛЬ");
     expect(await pick(models, "Что мне положено?")).toBe("КОД");
+  });
+});
+
+describe("поиск по всем диагнозам", () => {
+  const hit = (slug: string): Hit => ({ slug, jurisdiction: "national", nameHe: slug, anchor: "card", score: 1, content: slug });
+  it("ADHD и PTSD оба попадают в запросы, право только второго диагноза находится, повтор не дублируется", async () => {
+    const queries: string[] = [];
+    const multi: Retriever = {
+      retrieve: async (question) => {
+        queries.push(question);
+        if (question.includes("ptsd")) return [hit("ptsd-right"), hit("shared")];
+        if (question.includes("adhd")) return [hit("adhd-right"), hit("shared")];
+        return [hit("shared")];
+      },
+    };
+    const kb = {
+      getBySlug: async (slug: string) => ({
+        slug,
+        nameHe: slug,
+        nameRu: null,
+        provider: null,
+        jurisdiction: "national",
+        version: 1,
+        verdict: "unknown",
+        missingFacts: [],
+        data: { nameHe: slug, checkedAt: "2026-11-28" },
+        sources: [{ url: `https://x.test/${slug}`, anchor: "a", quote: slug }],
+      }),
+    } as unknown as KnowledgeService;
+    const llm = new FakeLlm({ expert: ["m"] }, (call) => {
+      expect(call.user).toContain("ptsd-right");
+      expect(call.user).toContain("adhd-right");
+      expect(call.user.match(/slug=shared/g)?.length).toBe(1);
+      return { status: "answered", answerRu: "draft", claims: [{ text: "право", slug: "shared", quoteHe: "shared" }], missingInfo: [] };
+    });
+    const profileBoth: FamilyProfile = { facts: { diagnosis: "adhd", diagnoses: ["adhd", "ptsd"] }, residence: "haifa", childId: null };
+    const out = await new LlmRightsExpert(llm, multi, kb).answer({ question: "что положено?", profile: profileBoth });
+    expect(queries.some((q) => q.includes("adhd"))).toBe(true);
+    expect(queries.some((q) => q.includes("ptsd"))).toBe(true);
+    expect(out.status).toBe("answered");
+    expect(out.answerRu).toContain("право");
+    expect(out.answerRu).not.toContain("draft");
+  });
+  it("пустой диагноз не выдумывается и не ломает поиск", async () => {
+    const queries: string[] = [];
+    const one: Retriever = { retrieve: async (question) => (queries.push(question), [{ slug: "arnona", jurisdiction: "national", nameHe: "הנחה בארנונה", anchor: "card", score: 1, content: CARD }]) };
+    const llm = new FakeLlm({ expert: ["m"] }, () => answered("Скидка до 33%."));
+    const out = await new LlmRightsExpert(llm, one, knowledge).answer({ question: "арнона?", profile: { facts: {}, childId: null } });
+    expect(queries).toEqual(["арнона?"]);
+    expect(out.status).toBe("answered");
   });
 });
 

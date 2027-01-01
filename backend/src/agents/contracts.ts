@@ -77,6 +77,8 @@ export interface ExpertOutput {
   /** на чём основан ответ: идёт проверяющему */
   evidence: Evidence[];
   sources: { slug: string; url: string; quote?: string }[];
+  /** утверждения, из которых собран ответ модели; пусто у ответа, собранного кодом */
+  claims?: { text: string; slug: string; quoteHe: string }[];
   /** deterministic = собран кодом из базы, проверяющий не нужен; llm = писала модель, без проверки родителю не показывается */
   origin: "deterministic" | "llm";
   /** когда проверены данные базы (для фразы «проверено: ...») */

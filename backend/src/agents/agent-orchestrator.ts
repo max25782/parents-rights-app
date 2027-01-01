@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
-import { ASKABLE, sanitizeFacts } from "../knowledge/fact-catalog";
+import { ASKABLE, diagnosisCodes, mergeDiagnosisCodes, mergeDiagnoses, sanitizeFacts, withDiagnoses } from "../knowledge/fact-catalog";
 import { KnowledgeService } from "../knowledge/knowledge.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import {
@@ -234,7 +234,7 @@ export class AgentOrchestrator {
     } catch (e) {
       this.log.warn(`интервьюер не смог разобрать ответ: ${(e as Error).message}`);
     }
-    const clean = sanitizeFacts(extracted.facts);
+    const clean = mergeDiagnoses(state.facts, sanitizeFacts(extracted.facts));
     if (extracted.childName) state.childName = extracted.childName;
     const gotAny = Object.keys(clean).length > 0 || extracted.skipped.length > 0 || Boolean(extracted.childName);
     Object.assign(state.facts, clean);
@@ -432,8 +432,9 @@ export class AgentOrchestrator {
     const days = Math.floor((Date.now() - child.birthDate.getTime()) / 86_400_000);
     const parts = [child.nickname, `גיל ${Math.floor(days / 365.25)}`];
     if (typeof facts.disability_percent === "number") parts.push(`נכות ${facts.disability_percent}%`);
-    const dx = child.diagnoses[0]?.code ?? (typeof facts.diagnosis === "string" ? facts.diagnosis : undefined);
-    if (dx && DIAGNOSIS_HE[dx]) parts.push(DIAGNOSIS_HE[dx]);
+    for (const dx of mergeDiagnosisCodes(child.diagnoses.map((d) => d.code), diagnosisCodes(facts))) {
+      if (DIAGNOSIS_HE[dx]) parts.push(DIAGNOSIS_HE[dx]);
+    }
     if (facts.needs_constant_supervision === true) parts.push("נדרשת השגחה קבועה");
     else if (facts.needs_constant_supervision === false) parts.push("ללא השגחה קבועה");
     if (facts.studies_in_special_education === true) parts.push("חינוך מיוחד");
@@ -459,7 +460,7 @@ export class AgentOrchestrator {
     } catch (e) {
       this.log.warn(`поправку к профилю не разобрать: ${(e as Error).message}`);
     }
-    const clean = sanitizeFacts(extracted.facts);
+    const clean = mergeDiagnoses({ ...profile.facts, ...state.facts }, sanitizeFacts(extracted.facts));
     if (!Object.keys(clean).length) return null;
     state.confirmingProfile = false;
     Object.assign(state.facts, clean);
@@ -517,6 +518,7 @@ export class AgentOrchestrator {
   /** Факты из карточки ребёнка + возраст по дате рождения + подтверждённые диагнозы + то, что сказано в этом диалоге. */
   async loadProfile(childId: string | null, state: Pick<InterviewState, "facts">): Promise<FamilyProfile> {
     const facts: Record<string, unknown> = {};
+    let storedCodes: string[] = [];
     if (childId) {
       const child = await this.db.child.findUnique({ where: { id: childId }, include: { diagnoses: { where: { confirmedByParent: true }, orderBy: { createdAt: "asc" } } } });
       if (child) {
@@ -525,11 +527,12 @@ export class AgentOrchestrator {
         facts.child_age_days = days;
         facts.child_age_months = Math.floor(days / 30.4375);
         facts.child_age_years = Math.floor(days / 365.25);
-        if (child.diagnoses[0]) facts.diagnosis = child.diagnoses[0].code;
+        storedCodes = mergeDiagnosisCodes(child.diagnoses.map((d) => d.code), diagnosisCodes(facts));
       }
     }
     Object.assign(facts, state.facts);
-    return { facts, residence: this.residenceOf(facts), childId };
+    const merged = withDiagnoses(facts, mergeDiagnosisCodes(storedCodes, diagnosisCodes(facts)));
+    return { facts: merged, residence: this.residenceOf(merged), childId };
   }
 
   private syncSlots(state: InterviewState, facts: Record<string, unknown>) {
@@ -577,7 +580,9 @@ export class AgentOrchestrator {
   private async saveChildFacts(childId: string, facts: Record<string, unknown>) {
     const child = await this.db.child.findUnique({ where: { id: childId }, select: { facts: true } });
     if (!child) return;
-    const toSave = { ...(child.facts as Record<string, unknown>), ...facts };
+    const previous = sanitizeFacts(child.facts as Record<string, unknown>);
+    const mergedFacts = mergeDiagnoses(previous, facts);
+    const toSave = { ...(child.facts as Record<string, unknown>), ...mergedFacts };
     delete toSave.child_age_years; // возраст считается по дате рождения
     delete toSave.child_age_months;
     delete toSave.child_age_days;

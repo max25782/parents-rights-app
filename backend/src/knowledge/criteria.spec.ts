@@ -8,6 +8,16 @@ describe("criteria (три значения)", () => {
     expect(evalNode(under18, { child_age_years: 8 })).toBe(true);
     expect(evalNode(under18, { child_age_years: 18 })).toBe(false);
     expect(evalNode(adhd, { diagnosis: "autism" })).toBe(false);
+    expect(evalNode(adhd, { diagnosis: "adhd" })).toBe(true);
+  });
+  it("правило по диагнозу срабатывает, если диагноз есть в списке, и не складывает льготы", () => {
+    const ptsd = { "==": [{ var: "diagnosis" }, "ptsd"] };
+    const facts = { diagnosis: "adhd", diagnoses: ["adhd", "ptsd"] };
+    expect(evalNode(adhd, facts)).toBe(true);
+    expect(evalNode(ptsd, facts)).toBe(true);
+    expect(evalNode({ "==": [{ var: "diagnosis" }, "autism"] }, facts)).toBe(false);
+    expect(verdictOf(ptsd, facts)).toEqual({ verdict: "likely", missing: [] });
+    expect(verdictOf(adhd, {})).toEqual({ verdict: "unknown", missing: ["diagnosis"] });
   });
 
   it("нет факта = UNKNOWN, а не false", () => {

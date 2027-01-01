@@ -91,6 +91,14 @@ function readChatReset(): string {
   }
 }
 
+export function clearConversationId(childId: string): void {
+  try {
+    sessionStorage.removeItem(`parents-rights-conversation:${childId}`);
+  } catch {
+    // то же ограничение хранилища
+  }
+}
+
 export function writeConversationId(childId: string, conversationId: string): void {
   try {
     sessionStorage.setItem(`parents-rights-conversation:${childId}`, conversationId);
