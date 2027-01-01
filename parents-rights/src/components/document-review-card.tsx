@@ -61,5 +61,6 @@ function fieldValueText(field: DocumentField, t: Messages): string {
   if (fieldKey === "diagnosis") return t.diagnosis[value] ?? (/^[a-z_]+$/.test(value) ? t.diagnosis.other : value);
   if (fieldKey === "disability_percent") return `${value}%`;
   if (fieldKey === "residence") return t.city[value] ?? value;
+  if (fieldKey === "decision_date" && (value === "unknown" || value === "unrecognized")) return t.fieldValue.unrecognized ?? value;
   return t.fieldValue[value] ?? value;
 }

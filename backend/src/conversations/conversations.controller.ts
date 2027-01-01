@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Res } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { z } from "zod";
 import { CurrentUser, RequireStrongAuth } from "../auth/auth.decorators";
@@ -24,8 +24,8 @@ export class ConversationsController {
   }
 
   @Get(":id/messages")
-  messages(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
-    return this.conversations.messages(user.id, id);
+  messages(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Headers("accept-language") lang?: string) {
+    return this.conversations.messages(user.id, id, lang);
   }
 
   @Post(":id/messages")

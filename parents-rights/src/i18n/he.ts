@@ -23,6 +23,7 @@ export const he: Messages = {
   uploadChip: "העלאת מסמך",
   checkingRights: "בודקים במאגר מה מגיע לכם",
   noDocumentsChip: "אין לי מסמכים כרגע",
+  noMoreDocs: "אין עוד",
   rightsChip: "מה מגיע לי",
   confirmField: "נכון",
   photo: "תמונה",
@@ -182,6 +183,8 @@ export const he: Messages = {
     rejected: "נדחה",
     true: "כן",
     false: "לא",
+    unknown: "התאריך לא זוהה",
+    unrecognized: "התאריך לא זוהה",
   },
   welcomeTitle: "אתם לא צריכים להישאר לבד עם שאלות משפטיות",
   welcomeLead:

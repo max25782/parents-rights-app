@@ -37,8 +37,13 @@ export class ConversationsService {
     return rows.map((c) => this.view(c));
   }
 
-  async messages(ownerId: string, id: string) {
-    await this.mine(ownerId, id);
+  async messages(ownerId: string, id: string, langHeader?: string) {
+    const conv = await this.mine(ownerId, id);
+    const uiLang = langHeader?.toLowerCase().startsWith("ru") ? "ru" : langHeader ? "he" : undefined;
+    if (uiLang) {
+      const state = (conv.state ?? {}) as Record<string, unknown>;
+      if (state.uiLang !== uiLang) await this.db.conversation.update({ where: { id }, data: { state: { ...state, uiLang } } });
+    }
     return this.db.message.findMany({ where: { conversationId: id }, orderBy: { createdAt: "asc" }, select: { id: true, role: true, content: true, createdAt: true } });
   }
 

@@ -23,6 +23,7 @@ import { documentHeader } from "./document-header";
 import { settlementBySlug } from "./defaults/settlements";
 import { answerChecked, FAIL_CLOSED_RU, type CheckedAnswer } from "./pipeline";
 import { detectLang, stripSlugs } from "./text-utils";
+import { aggregateChildDocuments, interviewNeed } from "../documents/child-document-profile";
 
 export { stripSlugs };
 
@@ -147,6 +148,18 @@ export class AgentOrchestrator {
       if (explained) return explained;
     }
 
+    if (/^(אין עוד|אין לי מסמכים כרגע|документов больше нет|документов пока нет)[.!\s]*$/iu.test(ctx.userText.trim())) {
+      state.confirmingProfile = false;
+      const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts }, residence: this.residenceOf({ ...profile.facts, ...state.facts }) };
+      const next = await this.pickNext(merged, state);
+      if (!next) {
+        emit({ type: "status", text: "Собираю, что положено по базе…" });
+        const r = await this.rights(ctx, { ...state, expecting: [] }, merged, "", "מה מגיע לי?");
+        return { ...r, state: { ...(r.state ?? state), step: "rights", expecting: [], confirmingProfile: false } };
+      }
+      return this.nextStep(ctx, state, profile, emit, "");
+    }
+
     if (state.confirmingProfile) {
       const handled = await this.confirmProfile(ctx, state, profile, emit);
       if (handled) return handled;
@@ -269,7 +282,9 @@ export class AgentOrchestrator {
     state.expecting = [next];
     let question: string;
     try {
-      question = await this.askQuestion(next, state, ctx.userText);
+      question = merged.facts.disability_percent_conflict === true && next === "disability_percent"
+        ? "במסמכים מופיעים אחוזי נכות שונים. איזה אחוז נכון?"
+        : await this.askQuestion(next, state, ctx.userText);
     } catch {
       question = "ספרו בבקשה עוד על הילד.";
     }
@@ -471,7 +486,10 @@ export class AgentOrchestrator {
   /** Что спросить дальше: решает код по критериям из базы знаний, а не агент. */
   private async pickNext(profile: FamilyProfile, state: InterviewState): Promise<string | null> {
     const keys = await this.knowledge.nextQuestions(profile.facts, profile.residence);
-    const open = (k: string) => ASKABLE.includes(k) && !DERIVED.has(k) && profile.facts[k] === undefined && state.facts[k] === undefined && !state.skipped.includes(k) && (state.asked[k] ?? 0) < 2;
+    if (profile.facts.disability_percent_conflict === true && profile.facts.disability_percent === undefined && (state.asked.disability_percent ?? 0) < 2) {
+      return "disability_percent";
+    }
+    const open = (k: string) => ASKABLE.includes(k) && !DERIVED.has(k) && profile.facts[k] === undefined && state.facts[k] === undefined && !(k === "diagnosis" && Array.isArray(profile.facts.diagnoses) && profile.facts.diagnoses.length > 0) && !state.skipped.includes(k) && (state.asked[k] ?? 0) < 2;
     const byKb = keys.find(open);
     if (byKb) return byKb;
     // у льгот в базе ещё нет критериев: задаём базовые вопросы, чтобы эксперту было от чего искать
@@ -528,6 +546,21 @@ export class AgentOrchestrator {
         facts.child_age_months = Math.floor(days / 30.4375);
         facts.child_age_years = Math.floor(days / 365.25);
         storedCodes = mergeDiagnosisCodes(child.diagnoses.map((d) => d.code), diagnosisCodes(facts));
+        const docs = await this.db.document.findMany({ where: { childId }, include: { fields: true } });
+        const aggregated = aggregateChildDocuments(childId, docs.map((doc) => ({
+          id: doc.id,
+          childId: doc.childId,
+          kind: doc.kind,
+          status: doc.status,
+          failureCode: doc.failureCode,
+          fields: doc.fields.map((field) => ({ fieldKey: field.fieldKey, value: field.value, quote: field.quote, parentConfirmed: field.parentConfirmed })),
+        })));
+        if (aggregated.facts.diagnoses) storedCodes = mergeDiagnosisCodes(storedCodes, diagnosisCodes(aggregated.facts));
+        const documentDiagnoses = docs.flatMap((doc) => doc.fields.filter((field) => field.fieldKey === "diagnosis" && field.value !== "unknown").map((field) => field.value));
+        storedCodes = mergeDiagnosisCodes(storedCodes, documentDiagnoses);
+        if (aggregated.conflicts.length && state.facts.disability_percent === undefined) delete facts.disability_percent;
+        const need = interviewNeed(aggregated, { ...facts, ...state.facts });
+        if (need === "disability_percent_conflict") facts.disability_percent_conflict = true;
       }
     }
     Object.assign(facts, state.facts);
@@ -564,11 +597,12 @@ export class AgentOrchestrator {
     const doc = await this.latestDocument(childId);
     if (!doc) return {};
     const raw: Record<string, unknown> = {};
+    const diagnoses: string[] = [];
     for (const field of doc.fields) {
       if (field.fieldKey === "disability_percent") raw.disability_percent = Number(field.value);
-      if (field.fieldKey === "diagnosis") raw.diagnosis = field.value;
+      if (field.fieldKey === "diagnosis" && field.value !== "unknown") diagnoses.push(field.value);
     }
-    return sanitizeFacts(raw);
+    return withDiagnoses(sanitizeFacts(raw), diagnoses);
   }
 
   private async childNickname(childId: string | null): Promise<string | null> {

@@ -55,7 +55,11 @@ export function LanguageProvider({ initialLang, children }: { initialLang: Lang;
     }
   }
 
-  const value: LanguageValue = { lang, t: DICT[lang], setLang };
+  const value: LanguageValue = {
+    lang,
+    t: DICT[lang],
+    setLang,
+  };
 
   return (
     <LanguageContext.Provider value={value}>

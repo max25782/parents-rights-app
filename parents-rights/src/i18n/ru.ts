@@ -23,6 +23,7 @@ export const ru: Messages = {
   uploadChip: "Загрузить документ",
   checkingRights: "Смотрю, что положено по базе",
   noDocumentsChip: "Документов пока нет",
+  noMoreDocs: "Больше нет",
   rightsChip: "Что мне положено",
   confirmField: "Верно",
   photo: "Фото",
@@ -188,6 +189,8 @@ export const ru: Messages = {
     rejected: "отказано",
     true: "да",
     false: "нет",
+    unknown: "дата не распознана",
+    unrecognized: "дата не распознана",
   },
   welcomeTitle: "Вы не должны оставаться одни с юридическими проблемами",
   welcomeLead:
