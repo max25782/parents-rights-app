@@ -13,9 +13,18 @@ describe("extractFactsRules", () => {
   it("«не знаю» пропускает вопрос", () => {
     expect(extractFactsRules("не знаю", ["household_income_monthly"]).skipped).toEqual(["household_income_monthly"]);
   });
-  it("город вне базы не ломает ответ", () => {
+  it("город принимается только из справочника и только как ответ на вопрос о городе", () => {
     expect(extractFactsRules("Хайфа", ["residence"]).facts.residence).toBe("haifa");
-    expect(extractFactsRules("Нетания", ["residence"]).facts.residence).toBe("other:нетания");
+    expect(extractFactsRules("Нетания", ["residence"]).facts.residence).toBe("netanya");
+    expect(extractFactsRules("קרני שומרון", ["residence"]).facts.residence).toBe("karnei-shomron");
+    expect(extractFactsRules("קרני שומרון", ["diagnosis"]).facts.residence).toBeUndefined();
+    expect(extractFactsRules("Нетания", ["residence"]).facts.diagnosis).toBeUndefined();
+    expect(extractFactsRules("какая-то деревня", ["residence"]).facts.residence).toBeUndefined();
+  });
+  it("имя ребёнка только из фразы про ребёнка, город именем не становится", () => {
+    expect(extractFactsRules("בת שלי דניאלה בת 11 50% נכות", []).childName).toBe("דניאלה");
+    expect(extractFactsRules("בת שלי דניאלה בת 11 50% נכות", []).facts).toMatchObject({ child_age_years: 11, disability_percent: 50 });
+    expect(extractFactsRules("קרני שומרון", ["residence"]).childName).toBeUndefined();
   });
 });
 

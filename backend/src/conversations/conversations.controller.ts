@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { z } from "zod";
-import { CurrentUser } from "../auth/auth.decorators";
+import { CurrentUser, RequireStrongAuth } from "../auth/auth.decorators";
 import type { AuthUser } from "../auth/auth.types";
 import { parse } from "../common/zod";
 import { ConversationsService } from "./conversations.service";
@@ -31,6 +31,13 @@ export class ConversationsController {
   @Post(":id/messages")
   send(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.conversations.send(user.id, id, parse(SendBody, body).text);
+  }
+
+  /** Документ прочитан: бот сам объясняет его в чате (разбор эксперта, голос рассказчика). Пусто, если уже объяснял. */
+  @Post(":id/documents/:documentId/announce")
+  @RequireStrongAuth()
+  announce(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Param("documentId", ParseUUIDPipe) documentId: string) {
+    return this.conversations.announceDocument(user.id, id, documentId);
   }
 
   /**

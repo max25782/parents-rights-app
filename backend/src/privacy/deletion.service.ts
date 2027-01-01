@@ -2,11 +2,10 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import { OBJECT_STORAGE, type ObjectStorage } from "../storage/object-storage";
 import { AuditService } from "./audit.service";
-import { SupabaseAdminService } from "./supabase-admin.service";
 
 interface Step {
-  name: "s3" | "rds" | "supabase";
-  status: "ok" | "failed" | "skipped";
+  name: "s3" | "rds";
+  status: "ok" | "failed";
   detail?: string;
 }
 
@@ -19,7 +18,7 @@ export interface DeletionResult {
 /**
  * «Удалить всё обо мне». Порядок важен:
  * 1) файлы в S3 (пока в RDS есть ключи, иначе файлы-сироты не найти),
- * 2) данные в RDS, 3) аккаунт в Supabase.
+ * 2) данные и учётная запись в RDS (одной транзакцией).
  * Если шаг упал, следующие не выполняются, запрос остаётся незавершённым и его можно повторить.
  */
 @Injectable()
@@ -29,7 +28,6 @@ export class DeletionService {
   constructor(
     private readonly db: RdsPrismaService,
     private readonly audit: AuditService,
-    private readonly supabase: SupabaseAdminService,
     @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
   ) {}
 
@@ -74,6 +72,8 @@ export class DeletionService {
         this.db.ownerSettings.deleteMany({ where: { ownerId } }),
         // журнал оставляем, но обрываем связь с человеком
         this.db.auditLog.updateMany({ where: { actorId: ownerId }, data: { actorId: null } }),
+        // учётная запись; сессии, токены и резервные коды уходят каскадом
+        this.db.user.deleteMany({ where: { id: ownerId } }),
       ]);
       steps.push({ name: "rds", status: "ok" });
     } catch (e) {
@@ -81,19 +81,6 @@ export class DeletionService {
       return finish(false);
     }
 
-    // 3. Supabase
-    if (!this.supabase.configured) {
-      steps.push({ name: "supabase", status: "skipped", detail: "SUPABASE_SERVICE_ROLE_KEY не задан: аккаунт остался" });
-      await this.audit.log(null, "account.data-deleted", "DeletionRequest", request.id, { supabase: "skipped" });
-      return finish(false);
-    }
-    try {
-      await this.supabase.deleteUser(ownerId);
-      steps.push({ name: "supabase", status: "ok" });
-    } catch (e) {
-      steps.push({ name: "supabase", status: "failed", detail: e instanceof Error ? e.message : String(e) });
-      return finish(false);
-    }
     await this.audit.log(null, "account.deleted", "DeletionRequest", request.id);
     return finish(true);
   }

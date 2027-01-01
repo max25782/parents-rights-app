@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FormIssue, messageFor } from "@/i18n/errors";
 import { formatNumber } from "@/i18n/format";
-import { clearChildFacts, createChild, listChildren, type ChildSummary } from "@/lib/chat-api";
+import { createChild, forgetChild, listChildren, type ChildSummary } from "@/lib/chat-api";
 import { isoDate, markChatReset, readSelectedChildId, validateChild, writeSelectedChildId } from "@/lib/selected-child";
 
 export type ChildPhase = "loading" | "form" | "choose" | "ready" | "error";
@@ -86,8 +86,7 @@ export function ChildForm({ onCreated }: { onCreated: (child: ChildSummary) => v
   const [birthDate, setBirthDate] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
-  const today = isoDate(new Date());
-  const oldest = isoDate(new Date(Date.now() - 30 * 365.25 * 86_400_000));
+  const [{ today, oldest }] = useState(birthDateRange);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -151,10 +150,10 @@ export function ChildForm({ onCreated }: { onCreated: (child: ChildSummary) => v
 }
 
 export function ChildChoices({
-  children,
+  options,
   onChoose,
 }: {
-  children: ChildSummary[];
+  options: ChildSummary[];
   onChoose: (id: string) => void;
 }) {
   const t = useLanguage().t;
@@ -162,7 +161,7 @@ export function ChildChoices({
     <section className="flex flex-col gap-3">
       <h2 className="text-[15px] leading-5 font-semibold">{t.whoToShow}</h2>
       <ul className="flex flex-col gap-2">
-        {children.map((child) => (
+        {options.map((child) => (
           <li key={child.id}>
             <Button type="button" variant="outline" className="w-full" onClick={() => onChoose(child.id)}>
               {child.nickname.trim() || t.childFallback}
@@ -172,6 +171,11 @@ export function ChildChoices({
       </ul>
     </section>
   );
+}
+
+function birthDateRange(): { today: string; oldest: string } {
+  const now = new Date();
+  return { today: isoDate(now), oldest: isoDate(new Date(now.getTime() - 30 * 365.25 * 86_400_000)) };
 }
 
 function ageYears(birthDate: string): number | null {
@@ -216,7 +220,7 @@ export function ChildCard({
     setPending(true);
     setError(null);
     try {
-      onCleared(await clearChildFacts(child.id));
+      onCleared(await forgetChild(child.id));
       markChatReset();
       setCleared(true);
       setConfirming(false);
@@ -300,7 +304,7 @@ export function ChildGate({
   if (selection.phase === "choose") {
     return (
       <ChildChoices
-        children={selection.children}
+        options={selection.children}
         onChoose={(id) => {
           selection.select(id);
           onSelect?.(id);

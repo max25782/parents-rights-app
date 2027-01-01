@@ -1,5 +1,5 @@
 // Данные родителей. Живёт в RDS (приватная подсеть, шифрование KMS).
-// owner_id = id пользователя в Supabase Auth; других персональных данных родителя здесь нет.
+// ownerId = User.id. Из персональных данных самого родителя здесь только email.
 generator client {
   provider            = "prisma-client"
   moduleFormat        = "cjs"
@@ -234,4 +234,68 @@ model DeletionRequest {
   requestedAt DateTime  @default(now())
   completedAt DateTime?
   steps       Json      @default("[]")
+}
+
+/// Учётная запись родителя. id = ownerId во всех остальных таблицах.
+model User {
+  id              String    @id @default(uuid()) @db.Uuid
+  email           String    @unique
+  /// argon2id; null, если учётная запись создана через Google
+  passwordHash    String?
+  /// постоянный идентификатор учётной записи Google (claim sub)
+  googleSub       String?   @unique
+  emailVerifiedAt DateTime?
+  /// секрет TOTP, зашифрован AES-256-GCM ключом AUTH_ENCRYPTION_KEY
+  totpSecret      String?
+  totpEnabledAt   DateTime?
+  /// последний принятый 30-секундный шаг: один код нельзя использовать дважды
+  totpLastStep    Int?
+  createdAt       DateTime  @default(now())
+
+  sessions      Session[]
+  authTokens    AuthToken[]
+  recoveryCodes RecoveryCode[]
+}
+
+model Session {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// sha256 refresh-токена; сам токен только в cookie
+  refreshHash String    @unique
+  /// когда в этой сессии пройден второй фактор
+  mfaAt       DateTime?
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+
+  @@index([userId])
+}
+
+enum AuthTokenKind {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+/// Одноразовые токены из писем. Хранится только хэш.
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @db.Uuid
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      AuthTokenKind
+  tokenHash String        @unique
+  expiresAt DateTime
+  createdAt DateTime      @default(now())
+
+  @@index([userId])
+}
+
+/// Резервные коды на случай потери телефона с приложением-аутентификатором.
+model RecoveryCode {
+  id       String    @id @default(uuid()) @db.Uuid
+  userId   String    @db.Uuid
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash String
+  usedAt   DateTime?
+
+  @@unique([userId, codeHash])
 }

@@ -1,20 +1,15 @@
-import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { APP_CONFIG, type AppConfig } from "../config/config";
-import { SupabaseAdminService } from "./supabase-admin.service";
+import { EMAIL_SENDER, type EmailSender } from "../mail/email-sender";
+import { RdsPrismaService } from "../rds/rds-prisma.service";
 
 export const NOTIFIER = Symbol("NOTIFIER");
-export const EMAIL_SENDER = Symbol("EMAIL_SENDER");
 
 export interface Notifier {
   /** Предупредить родителя, что документы скоро удалятся. Текст письма и каналы живут здесь, не в бизнес-коде. */
   documentsExpiring(ownerId: string, info: { count: number; earliest: Date }): Promise<void>;
   /** Напоминание (срок возражения и т.п.). payload: только идентификаторы и даты. */
   reminderDue(ownerId: string, info: { kind: string; dueAt: Date; payload: Record<string, unknown> }): Promise<void>;
-}
-
-export interface EmailSender {
-  send(msg: { to: string; subject: string; text: string }): Promise<void>;
 }
 
 /** Без почты: пишет в лог только id владельца и числа. */
@@ -29,40 +24,23 @@ export class LogNotifier implements Notifier {
   }
 }
 
-@Injectable()
-export class SesEmailSender implements EmailSender {
-  private readonly ses: SESv2Client;
-  constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig) {
-    this.ses = new SESv2Client({ region: cfg.SES_REGION });
-  }
-  async send({ to, subject, text }: { to: string; subject: string; text: string }) {
-    await this.ses.send(
-      new SendEmailCommand({
-        FromEmailAddress: this.cfg.MAIL_FROM,
-        Destination: { ToAddresses: [to] },
-        Content: { Simple: { Subject: { Data: subject, Charset: "UTF-8" }, Body: { Text: { Data: text, Charset: "UTF-8" } } } },
-      }),
-    );
-  }
-}
-
 const dateRu = (d: Date) => d.toLocaleDateString("ru-RU", { timeZone: "Asia/Jerusalem" });
 
 /**
- * Письма родителю. Адрес берётся из Supabase Auth по id в момент отправки и нигде не хранится.
+ * Письма родителю. Адрес берётся из таблицы User по id в момент отправки.
  * В тексте нет имён и диагнозов: письмо может прочитать кто угодно с доступом к почте.
  */
 @Injectable()
 export class EmailNotifier implements Notifier {
   private readonly log = new Logger("EmailNotifier");
   constructor(
-    private readonly supabase: SupabaseAdminService,
+    private readonly db: RdsPrismaService,
     @Inject(EMAIL_SENDER) private readonly mail: EmailSender,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
   ) {}
 
   private async to(ownerId: string) {
-    const email = await this.supabase.getEmail(ownerId);
+    const email = (await this.db.user.findUnique({ where: { id: ownerId }, select: { email: true } }))?.email;
     if (!email) this.log.warn(`owner ${ownerId}: адрес не найден, письмо не отправлено`);
     return email;
   }

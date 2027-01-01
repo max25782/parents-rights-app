@@ -85,6 +85,36 @@ export class ConversationsService {
     ];
   }
 
+  /** Бот сам заговорил о загруженном документе (его прочитали, эксперт проанализировал, рассказчик озвучил). Повторный вызов по тому же документу ничего не добавляет. */
+  async announceDocument(ownerId: string, id: string, documentId: string) {
+    await this.mine(ownerId, id);
+    const prev = this.chains.get(id) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(() => this.announceNow(ownerId, id, documentId));
+    this.chains.set(id, run);
+    try {
+      return await run;
+    } finally {
+      if (this.chains.get(id) === run) this.chains.delete(id);
+    }
+  }
+
+  private async announceNow(ownerId: string, id: string, documentId: string) {
+    const conv = await this.mine(ownerId, id);
+    const history = await this.db.message.findMany({ where: { conversationId: id }, orderBy: { createdAt: "asc" }, select: { role: true, content: true } });
+    let reply: { text: string; state?: Record<string, unknown>; actions?: UiAction[] } | null = null;
+    try {
+      reply = await this.orchestrator.announceDocument({ ownerId, conversationId: id, childId: conv.childId, state: conv.state as Record<string, unknown>, history, userText: "" }, documentId);
+    } catch (e) {
+      this.log.error(`анонс документа не удался: ${(e as Error).message}`);
+    }
+    if (!reply) return [];
+    const botMsg = await this.db.message.create({ data: { conversationId: id, role: "ASSISTANT", content: reply.text } });
+    const now = new Date();
+    const { expiresAt } = await this.retention.expiryFor(ownerId, now);
+    await this.db.conversation.update({ where: { id }, data: { lastMessageAt: now, expiresAt, ...(reply.state ? { state: reply.state as object } : {}) } });
+    return [{ id: botMsg.id, role: botMsg.role, content: botMsg.content, createdAt: botMsg.createdAt }];
+  }
+
   /** Защита бюджета: не больше DAILY_MESSAGE_LIMIT сообщений родителя за 24 часа. */
   private async checkDailyLimit(ownerId: string) {
     const used = await this.db.message.count({

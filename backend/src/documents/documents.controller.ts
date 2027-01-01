@@ -21,7 +21,7 @@ export class DocumentsController {
     private readonly fields: DocumentFieldsService,
   ) {}
 
-  /** Загрузка требует второго фактора (если включено в настройках). */
+  /** Всё, что меняет документы или раскрывает их содержимое, требует второго фактора (если включено). */
   @Post("upload-url")
   @RequireStrongAuth()
   uploadUrl(@CurrentUser() user: AuthUser, @Body() body: unknown) {
@@ -61,18 +61,21 @@ export class DocumentsController {
   }
 
   @Get(":id/download-url")
+  @RequireStrongAuth()
   downloadUrl(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
     return this.docs.downloadUrl(user.id, id);
   }
 
   /** Что прочитано из документа и что уже подтвердил родитель. */
   @Get(":id/fields")
+  @RequireStrongAuth()
   listFields(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
     return this.fields.list(user.id, id);
   }
 
   /** Родитель вводит данные сам, если документ не прочитался. */
   @Post(":id/fields")
+  @RequireStrongAuth()
   addField(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.fields.addManual(user.id, id, parse(ManualBody, body));
   }
@@ -80,12 +83,14 @@ export class DocumentsController {
   /** Подтвердить или исправить прочитанное. До подтверждения поле в профиль семьи не попадает. */
   @Post(":id/fields/confirm")
   @HttpCode(200)
+  @RequireStrongAuth()
   confirmFields(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.fields.confirm(user.id, id, parse(ConfirmBody, body));
   }
 
   @Delete(":id")
   @HttpCode(204)
+  @RequireStrongAuth()
   async remove(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
     await this.docs.remove(user.id, id);
   }

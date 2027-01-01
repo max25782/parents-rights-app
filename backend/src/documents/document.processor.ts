@@ -46,7 +46,7 @@ export class DocumentProcessor extends WorkerHost {
         }),
         this.db.document.update({ where: { id: documentId }, data: { status: "NEEDS_REVIEW", kind: result.kind } }),
       ]);
-      await this.sayWhatItIs(doc.childId, result.fields);
+      // читатель только читает: в чат он не пишет, объяснение документа озвучивает рассказчик, когда родитель спросит
     } catch (e) {
       if (e instanceof AgentNotConnectedError) {
         await this.db.document.update({ where: { id: documentId }, data: { status: "NEEDS_REVIEW", failureCode: "READER_UNAVAILABLE" } });
@@ -61,14 +61,4 @@ export class DocumentProcessor extends WorkerHost {
     }
   }
 
-  /** Короткое объяснение документа — сообщение ассистента, не ответ на вопрос анкеты. */
-  private async sayWhatItIs(childId: string | null, fields: { fieldKey: string; value: string }[]) {
-    const explanation = fields.find((field) => field.fieldKey === "benefit" && field.value !== "letter")?.value;
-    if (!explanation || !childId) return;
-    const conversation = await this.db.conversation.findFirst({ where: { childId }, orderBy: { createdAt: "desc" } });
-    if (!conversation) return;
-    const already = await this.db.message.findFirst({ where: { conversationId: conversation.id, content: explanation } });
-    if (already) return;
-    await this.db.message.create({ data: { conversationId: conversation.id, role: "ASSISTANT", content: explanation } });
-  }
 }

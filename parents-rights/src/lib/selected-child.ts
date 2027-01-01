@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 import type { ChildIssue } from "@/i18n/errors";
 
 const CHILD_KEY = "parents-rights-child";
@@ -71,7 +73,17 @@ export function markChatReset(): void {
   window.dispatchEvent(new Event("parents-rights-chat-reset"));
 }
 
-export function readChatReset(): string {
+function subscribeChatReset(onChange: () => void): () => void {
+  window.addEventListener("parents-rights-chat-reset", onChange);
+  return () => window.removeEventListener("parents-rights-chat-reset", onChange);
+}
+
+/** Меняется после стирания: экраны с данными ребёнка перечитывают их. */
+export function useChatReset(): string {
+  return useSyncExternalStore(subscribeChatReset, readChatReset, () => "");
+}
+
+function readChatReset(): string {
   try {
     return sessionStorage.getItem(CHAT_RESET_KEY) ?? "";
   } catch {

@@ -17,6 +17,7 @@ export interface Messages {
   replyPlaceholder: string;
   skip: string;
   typing: string;
+  checkingRights: string;
   retry: string;
   uploadChip: string;
   noDocumentsChip: string;
@@ -78,9 +79,7 @@ export interface Messages {
   docStatus: Record<string, string>;
   docUnread: string;
   docGeneric: string;
-  docReading: string;
   docNotRead: string;
-  docTextMissing: string;
   rightsTitle: string;
   rightsEmpty: string;
   rightsTalk: string;
@@ -102,6 +101,10 @@ export interface Messages {
   applyKind: Record<string, string>;
   field: Record<string, string>;
   fieldGeneric: string;
+  reviewTitle: string;
+  hide: string;
+  docUploadedReading: string;
+  docUnreadLine: string;
   fieldValue: Record<string, string>;
   welcomeTitle: string;
   welcomeLead: string;
@@ -152,4 +155,51 @@ export interface Messages {
   errorLoadDocuments: string;
   errorLoadRights: string;
   errorChildMissing: string;
+  errorAuth: string;
+  errorCredentials: string;
+  errorNotVerified: string;
+  errorTooMany: string;
+  errorCode: string;
+  errorLink: string;
+  errorMail: string;
+  errorGoogle: string;
+  errorGoogleOff: string;
+  errorAccountExists: string;
+  errorReauth: string;
+  auth: AuthMessages;
+}
+
+export interface AuthMessages {
+  email: string;
+  password: string;
+  newPassword: string;
+  passwordHint: string;
+  loginTitle: string;
+  registerTitle: string;
+  registerSubmit: string;
+  registerLink: string;
+  checkMail: string;
+  forgotTitle: string;
+  forgotLink: string;
+  forgotSubmit: string;
+  resetTitle: string;
+  resetSubmit: string;
+  passwordChanged: string;
+  verifyTitle: string;
+  verifySubmit: string;
+  emailVerified: string;
+  securityTitle: string;
+  totpWhy: string;
+  setupTotp: string;
+  scanHint: string;
+  openAuthenticator: string;
+  enableTotp: string;
+  recoveryHint: string;
+  recoverySaved: string;
+  verifyHint: string;
+  code: string;
+  confirm: string;
+  totpOn: string;
+  logout: string;
+  soon: string;
 }

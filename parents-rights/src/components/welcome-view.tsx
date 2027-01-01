@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ListChecks, Mail, MessageSquareText, Route, ShieldCheck, Smartphone, type LucideIcon } from "lucide-react";
 
+import { GoogleButton } from "@/components/google-button";
 import { useT } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -50,26 +51,23 @@ export function WelcomeView() {
         <p className="rounded-xl border bg-card px-3.5 py-2.5 text-[13px] leading-[18px] text-muted-foreground">{t.welcomeNote}</p>
 
         <div className="mt-auto flex flex-col gap-2.5">
+          {/* вход по телефону пока не подключён */}
           <Button asChild size="lg" className="h-[52px] text-base">
-            <Link href="/home">{t.continueGoogle}</Link>
-          </Button>
-          <Button asChild variant="outline" size="lg" className="h-[52px] text-base">
-            <Link href="/home">
+            <Link href="/register">
               <Mail aria-hidden />
               {t.continueEmail}
             </Link>
           </Button>
-          <Button asChild variant="outline" size="lg" className="h-[52px] text-base">
-            <Link href="/home">
-              <Smartphone aria-hidden />
-              {t.continuePhone}
-            </Link>
+          <GoogleButton className="h-[52px] text-base" />
+          <Button type="button" variant="outline" size="lg" className="h-[52px] text-base" disabled>
+            <Smartphone aria-hidden />
+            {t.continuePhone} ({t.auth.soon})
           </Button>
 
           <p className="mt-1 text-center text-[13px] leading-[18px] text-muted-foreground">{t.welcomeMailNote}</p>
           <p className="text-center text-sm leading-5">
             {t.haveAccount}{" "}
-            <Link href="/home" className="font-semibold text-primary">
+            <Link href="/login" className="font-semibold text-primary">
               {t.signIn}
             </Link>
           </p>

@@ -4,12 +4,11 @@ import { PRIVACY_QUEUE } from "../queue/queue.constants";
 import { AuditService } from "./audit.service";
 import { DeletionService } from "./deletion.service";
 import { APP_CONFIG, type AppConfig } from "../config/config";
-import { EMAIL_SENDER, EmailNotifier, LogNotifier, NOTIFIER, SesEmailSender } from "./notifier";
+import { EmailNotifier, LogNotifier, NOTIFIER } from "./notifier";
 import { NoticeService } from "./notice.service";
 import { PrivacyController } from "./privacy.controller";
 import { PrivacyProcessor, PrivacyScheduler } from "./privacy.processor";
 import { RetentionService } from "./retention.service";
-import { SupabaseAdminService } from "./supabase-admin.service";
 import { SweeperService } from "./sweeper.service";
 
 @Module({
@@ -21,18 +20,15 @@ import { SweeperService } from "./sweeper.service";
     SweeperService,
     NoticeService,
     DeletionService,
-    SupabaseAdminService,
     PrivacyScheduler,
     PrivacyProcessor,
-    SesEmailSender,
-    { provide: EMAIL_SENDER, useExisting: SesEmailSender },
     LogNotifier,
     EmailNotifier,
-    // письма идут, только если заданы отправитель (MAIL_FROM) и ключ Supabase для поиска адреса; иначе лог
+    // письма идут, только если задан отправитель (MAIL_FROM); иначе лог
     {
       provide: NOTIFIER,
-      useFactory: (cfg: AppConfig, supabase: SupabaseAdminService, email: EmailNotifier, log: LogNotifier) => (cfg.MAIL_FROM && supabase.configured ? email : log),
-      inject: [APP_CONFIG, SupabaseAdminService, EmailNotifier, LogNotifier],
+      useFactory: (cfg: AppConfig, email: EmailNotifier, log: LogNotifier) => (cfg.MAIL_FROM ? email : log),
+      inject: [APP_CONFIG, EmailNotifier, LogNotifier],
     },
   ],
   exports: [AuditService, RetentionService, SweeperService, NoticeService, DeletionService, NOTIFIER],

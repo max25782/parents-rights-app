@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { AgentOrchestrator } from "../agents/agent-orchestrator";
+import { DocumentsService } from "../documents/documents.service";
 import { sanitizeFacts } from "../knowledge/fact-catalog";
 import { AuditService } from "../privacy/audit.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
@@ -12,6 +13,7 @@ export class ChildrenService {
     private readonly db: RdsPrismaService,
     private readonly audit: AuditService,
     private readonly orchestrator: AgentOrchestrator,
+    private readonly documents: DocumentsService,
   ) {}
 
   async create(ownerId: string, input: { nickname: string; birthDate: Date; facts?: Record<string, unknown> }) {
@@ -46,6 +48,20 @@ export class ChildrenService {
     if (input.clearFacts) await this.forgetInConversations(ownerId, id);
     await this.audit.log(ownerId, input.clearFacts ? "child.facts.clear" : "child.update", "Child", id);
     return this.view(u, u.diagnoses);
+  }
+
+  /** «Стереть и забыть»: остаются только имя и дата рождения. */
+  async forget(ownerId: string, id: string) {
+    await this.mine(ownerId, id);
+    // документы первыми: если хранилище откажет, остальное цело и можно повторить
+    const documents = await this.db.document.findMany({ where: { ownerId, childId: id }, select: { id: true } });
+    for (const document of documents) await this.documents.remove(ownerId, document.id);
+    await this.db.diagnosis.deleteMany({ where: { childId: id } });
+    await this.db.eligibilityAssessment.deleteMany({ where: { childId: id } });
+    await this.db.child.update({ where: { id }, data: { facts: {} } });
+    await this.forgetInConversations(ownerId, id);
+    await this.audit.log(ownerId, "child.forget", "Child", id);
+    return this.get(ownerId, id);
   }
 
   /** Сбрасывает уже открытые разговоры. Иначе старая переписка продолжает цитировать стёртые ответы. */

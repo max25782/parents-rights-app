@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
 import { z } from "zod";
-import { CurrentUser } from "../auth/auth.decorators";
+import { CurrentUser, RequireStrongAuth } from "../auth/auth.decorators";
 import type { AuthUser } from "../auth/auth.types";
 import { parse } from "../common/zod";
 import { ChildrenService } from "./children.service";
@@ -40,6 +40,11 @@ export class ChildrenController {
   @HttpCode(204)
   async remove(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
     await this.children.remove(u.id, id);
+  }
+  @Delete(":id/memory")
+  @RequireStrongAuth()
+  forget(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.children.forget(u.id, id);
   }
   @Post(":id/diagnoses")
   addDiagnosis(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {

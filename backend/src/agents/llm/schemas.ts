@@ -17,7 +17,7 @@ export const ExpertAnswer = z.object({
   status: z
     .enum(["answered", "needs_info", "no_data", "out_of_scope"])
     .describe("answered: ответ найден в материалах; needs_info: ответ зависит от факта о семье, которого нет в профиле; no_data: в материалах ответа нет; out_of_scope: вопрос не про права/льготы (медицина, юридическая оценка) либо ложная посылка без подтверждения"),
-  answerRu: z.string().describe("Ответ родителю на языке его сообщения, простыми словами, обычным текстом без markdown, до 600 символов. Для no_data начинай с «В базе нет данных»; для непроверяемого утверждения начинай с «Нет подтверждения»"),
+  answerRu: z.string().describe("Справка для агента-рассказчика (не сообщение родителю): по-русски, короткие пункты, до 900 символов, без обращения и приветствий, без markdown. Для no_data начинай с «В базе нет данных»; для непроверяемого утверждения начинай с «Нет подтверждения»"),
   claims: arr(
     z.object({
       text: z.string().describe("Одно фактическое утверждение из ответа (цифра, условие, срок, шаг) по-русски"),
@@ -44,3 +44,8 @@ export const CheckResult = z.object({
   caveatRu: z.string().describe("Оговорка, которую нужно добавить к ответу (для needs_caveat), иначе пустая строка"),
 });
 export type CheckResult = z.infer<typeof CheckResult>;
+
+export const TalkerOut = z.object({
+  text: z.string().describe("Сообщение родителю на нужном языке: простые слова, без markdown, до 700 символов, только факты из справки"),
+});
+export type TalkerOut = z.infer<typeof TalkerOut>;

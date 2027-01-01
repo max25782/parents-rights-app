@@ -2,9 +2,9 @@
 
 Монолит для сервиса помощи родителям детей с особыми потребностями.
 
-- **Auth**: Supabase JWT (JWKS или HS256-секрет), проверка через `jose`. MFA (aal2) обязателен для загрузки документов.
+- **Auth**: своя, в NestJS: Passport JWT, сессии в RDS, пароли argon2id, TOTP, подтверждение email. Второй фактор обязателен для документов и удаления данных.
 - **RDS Postgres** (Prisma-клиент №1): данные родителей: дети, документы, переписка, напоминания, аудит.
-- **Supabase Postgres + pgvector** (Prisma-клиент №2, `KnowledgeModule`): публичная база знаний, которую наполняет `kb-crawler`.
+- **Neon Postgres + pgvector** (Prisma-клиент №2, `KnowledgeModule`): публичная база знаний, которую наполняет `kb-crawler`.
 - **S3**: документы (presigned POST, SSE-KMS, тег `retention`).
 - **Redis + BullMQ**: очереди и cron (обработка документов, уборщик, уведомления, удаление всего).
 - **Хранение 30 дней**: документы и переписка удаляются автоматически, если родитель явно не выбрал иное.
@@ -18,8 +18,7 @@ docker compose up -d        # rds-postgres :5433, kb-postgres (pgvector) :5434, 
 
 # схемы баз (один раз)
 npm run prisma:migrate:rds
-psql "$KB_DATABASE_URL" -c 'CREATE EXTENSION IF NOT EXISTS vector'
-npm run prisma:migrate:kb
+npx prisma migrate deploy --config prisma/kb/prisma.config.ts   # Neon; расширение vector ставит сама миграция
 
 npm run start:dev           # http://localhost:3001/api/health
 ```
@@ -28,12 +27,14 @@ npm run start:dev           # http://localhost:3001/api/health
 
 ## Переменные окружения
 
-См. `.env.example`. Обязательные: `RDS_DATABASE_URL`, `KB_DATABASE_URL`, `SUPABASE_URL`, `S3_BUCKET_DOCS`. Без них приложение не стартует и пишет, чего именно не хватает.
+См. `.env.example`. Обязательные: `RDS_DATABASE_URL`, `DATABASE_URL`, `AUTH_JWT_SECRET`, `AUTH_ENCRYPTION_KEY`, `S3_BUCKET_DOCS`; в production ещё `MAIL_FROM`. Без них приложение не стартует и пишет, чего именно не хватает.
 
-- `SUPABASE_JWT_SECRET`: если задан, токены проверяются по HS256; иначе по JWKS проекта.
-- `SUPABASE_SERVICE_ROLE_KEY`: нужен только для «удалить всё» (удаление пользователя в Supabase Auth). Без него этот шаг пропускается и помечается в `DeletionRequest`.
-- `REQUIRE_AAL2_FOR_UPLOAD=true`: загрузка документов только после второго фактора.
-- `ALLOW_OAUTH_WITHOUT_AAL2=false`: если `true`, вход через Google/Apple считается достаточным. Решай осознанно: это ослабляет защиту документов.
+- `DATABASE_URL`: база знаний в Neon, pooled-строка (хост с `-pooler`). `DIRECT_URL`: прямая строка, нужна только для `prisma migrate`.
+- `AUTH_JWT_SECRET`: не короче 32 символов (`openssl rand -base64 48`).
+- `AUTH_ENCRYPTION_KEY`: 32 байта в base64 (`openssl rand -base64 32`), шифрует TOTP-секреты. Смена ключа отключит всем второй фактор.
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`: вход через Google (необязательно). Redirect URI в Google Cloud Console должен совпадать буква в букву; локально открывайте фронтенд как `localhost:3000`, не `127.0.0.1`.
+- `MAIL_FROM`: адрес отправителя SES. Без него (только не в production) ссылки подтверждения пишутся в лог.
+- `REQUIRE_AAL2_FOR_UPLOAD=true`: документы и удаление данных только после второго фактора (действует 12 часов).
 - `S3_KMS_KEY_ID`: ключ для SSE-KMS.
 - `RETENTION_DEFAULT_DAYS=30`.
 
@@ -42,6 +43,10 @@ npm run start:dev           # http://localhost:3001/api/health
 | Метод | Путь | Что делает |
 |---|---|---|
 | GET | `/health` | проверка живости (public) |
+| POST | `/auth/register`, `/auth/verify-email`, `/auth/login`, `/auth/refresh`, `/auth/logout` | учётная запись и сессия (access 15 мин, refresh в httpOnly cookie 30 дней) |
+| POST | `/auth/forgot-password`, `/auth/reset-password` | восстановление пароля |
+| GET | `/auth/google`, `/auth/google/callback` | вход через Google (первый фактор; TOTP всё равно нужен) |
+| GET/POST | `/auth/me`, `/auth/totp/setup`, `/auth/totp/enable`, `/auth/totp/verify` | второй фактор и резервные коды |
 | GET | `/overview` | сводка для главного экрана: шаги, документы на проверке, число вероятных прав, ближайший срок |
 | POST/GET/PATCH/DELETE | `/children`, `/children/:id` | профили детей (до 10); факты проходят `sanitizeFacts` |
 | POST/DELETE | `/children/:id/diagnoses` | диагнозы, добавленные родителем (сразу подтверждены) |
@@ -59,7 +64,7 @@ npm run start:dev           # http://localhost:3001/api/health
 | POST | `/appeals/:id/drafts/manual` | сохранить текст, исправленный родителем (новая версия) |
 | GET/DELETE | `/reminders`, `/reminders/:id` | ближайшие напоминания о сроках |
 | GET/PUT | `/privacy/retention` | режим хранения: 30 дней / до даты / бессрочно (нужно явное согласие) |
-| DELETE | `/privacy/my-data` | удалить всё: S3, затем RDS, затем Supabase |
+| DELETE | `/privacy/my-data` | удалить всё: S3, затем RDS вместе с учётной записью (нужен aal2) |
 | `/knowledge/*` | assess, next-questions, benefits/:slug, search | база знаний |
 
 Ошибки: `DAILY_LIMIT` (429), `CHILD_REQUIRED` (400), `MFA_REQUIRED` (403), коды обжалований выше.
@@ -97,7 +102,7 @@ npm test
 
 `npm test` запускает jest с `NODE_OPTIONS=--experimental-vm-modules` (Prisma 7 грузит движок динамическим `import`; без флага интеграционные тесты молча пропускаются, смотрите, нет ли в выводе «пропущено»).
 
-66 тестов: сроки, e2e по хранению и безопасности (`app.e2e-spec.ts`), и e2e платформы агентов (`agents.e2e-spec.ts`): интервью, права из базы, fail closed, дневной лимит, SSE, поля документов с подтверждением, обжалования с проверяющим, напоминания, сводка. Агенты в тестах подменяются через `overrideProvider`; модель и pgvector-поиск подменяются токенами `LLM` и `RETRIEVER`, так что тесты идут без AWS.
+Тесты: вход и 2FA (`auth.e2e-spec.ts`), сроки, e2e по хранению и безопасности (`app.e2e-spec.ts`), и e2e платформы агентов (`agents.e2e-spec.ts`): интервью, права из базы, fail closed, дневной лимит, SSE, поля документов с подтверждением, обжалования с проверяющим, напоминания, сводка. Агенты в тестах подменяются через `overrideProvider`; модель и pgvector-поиск подменяются токенами `LLM` и `RETRIEVER`, так что тесты идут без AWS.
 
 Промпты эксперта и проверяющего (`agents/llm/prompts.ts`) перенесены из kb-crawler без изменений: менять только вместе с eval-наборами (`eval-expert --check`, `eval-checker`).
 
@@ -105,9 +110,11 @@ npm test
 
 - Роутер и интервьюер на правилах; читающий документы и адвокат не подключены.
 - `KbRetriever` (поиск по pgvector, RRF) проверен только на SQL-тексте и фейках; на реальной базе с эмбеддингами не запускался.
-- `privacy/notifier.ts`: письма уходят через SES только если заданы `MAIL_FROM` и `SUPABASE_SERVICE_ROLE_KEY` (адрес берётся из Supabase), иначе пишется в лог.
+- `privacy/notifier.ts`: письма уходят через SES только если задан `MAIL_FROM` (адрес берётся из таблицы `User`), иначе пишется в лог.
 - Замок на диалог (`conversations.service.ts`) работает в одном процессе; для нескольких инстансов нужен Redis-замок.
 
 ## Не проверено на реальной инфраструктуре
 
-JWKS-проверка против настоящего Supabase, реальные S3/KMS/lifecycle, Bedrock (в том числе доступность Cohere-эмбеддингов в il-central-1), `KnowledgeService.search` на pgvector, настоящие `prisma migrate`, Redis ElastiCache с TLS (`rediss://`). Тестовые DDL (`test/*.sql`) написаны вручную, источник истины это `prisma/*/schema.prisma`.
+Отправка писем через SES, вход за балансировщиком (нужен `trust proxy`, иначе лимит по IP общий на всех), реальные S3/KMS/lifecycle, Bedrock (в том числе доступность Cohere-эмбеддингов в il-central-1), `KnowledgeService.search` на pgvector с настоящими эмбеддингами, Redis ElastiCache с TLS (`rediss://`). Тестовые DDL (`test/*.sql`) написаны вручную, источник истины это `prisma/*/schema.prisma`.
+
+Если родитель потерял и телефон, и резервные коды, второй фактор сбрасывается только вручную в базе.

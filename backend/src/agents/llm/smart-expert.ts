@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { LLM, type LlmPort } from "../../llm/llm.port";
-import type { ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
+import type { DocumentInput, ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
 import { DeterministicRightsExpert } from "../defaults/deterministic-expert";
 import { LlmRightsExpert } from "./llm-expert";
 
@@ -31,10 +31,10 @@ export class SmartRightsExpert implements RightsExpertAgent {
     private readonly modelExpert: LlmRightsExpert,
   ) {}
 
-  async answer(input: { question: string; profile: FamilyProfile; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
+  async answer(input: { question: string; profile: FamilyProfile; document?: DocumentInput; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
     const modelReady = this.llm.modelsFor("expert").length > 0 && this.llm.modelsFor("checker").length > 0;
     if (!modelReady) return this.deterministic.answer(input);
-    if (GENERIC.test(input.question) && !input.revision) {
+    if (GENERIC.test(input.question) && !input.revision && !input.document) {
       const out = await this.deterministic.answer(input);
       if (out.status !== "no_data") return out;
       // по критериям ничего не нашлось (например, критерии в базе ещё не заполнены): ищем по смыслу, ответ всё равно проверит проверяющий

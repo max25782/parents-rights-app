@@ -56,6 +56,13 @@ describe("DialogInterviewer", () => {
     expect(RISKY_IN_SMALLTALK.test("скидка 90% на арнону")).toBe(true);
     expect(RISKY_IN_SMALLTALK.test("Я задаю вопросы, чтобы подобрать права.")).toBe(false);
   });
+  it("город из справочника не становится диагнозом, даже если модель так решила", async () => {
+    const llm = fakeLlm(() => ({ facts: [{ key: "diagnosis", value: "other" }, { key: "residence", value: "karnei-shomron" }], dontKnow: false }));
+    const r = await mk(llm).extract({ userText: "קרני שומרון", expecting: ["residence"], facts: {} });
+    expect(r.facts.residence).toBe("karnei-shomron");
+    expect(r.facts.diagnosis).toBeUndefined();
+    expect(r.childName).toBeUndefined();
+  });
   it("ask: формулировка модели, но с цифрами откат к образцу", async () => {
     const sample = await new RuleInterviewer().ask({ fact: "residence", facts: {} });
     const ok = await mk(fakeLlm(() => ({ text: "באיזו עיר אתם גרים, בבקשה?" }))).ask({ fact: "residence", facts: {} });

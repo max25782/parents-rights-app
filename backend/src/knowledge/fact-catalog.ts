@@ -27,6 +27,7 @@ export const FACTS: Record<string, FactSpec> = {
   children_count: { type: "int", min: 1, max: 30, questionRu: "Сколько всего детей в семье?", questionHe: "כמה ילדים יש במשפחה?" },
   residence: { type: "text", questionRu: "В каком городе вы живёте?", questionHe: "באיזו עיר אתם גרים?" },
   studies_in_special_education: { type: "bool", questionRu: "Ребёнок учится в специальном образовании (специальный класс или школа)?", questionHe: "הילד לומד בחינוך מיוחד (כיתה או בית ספר לחינוך מיוחד)?" },
+  receives_disabled_child_allowance: { type: "bool", questionRu: "Ребёнок уже получает от Битуах Леуми пособие для ребёнка-инвалида (קצבת ילד נכה)?", questionHe: "האם הילד מקבל כבר קצבת ילד נכה מביטוח לאומי?" },
   is_employed: { type: "bool", questionRu: "Вы работаете?", questionHe: "אתם עובדים?" },
 };
 

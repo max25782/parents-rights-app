@@ -1,11 +1,12 @@
-import { Inject, Injectable } from "@nestjs/common";
-import { buildMaterialCard } from "../../knowledge/sections";
+import { Inject, Injectable, Logger } from "@nestjs/common";
+import { z } from "zod";
+import { buildMaterialCard, splitSections } from "../../knowledge/sections";
 import { KnowledgeService } from "../../knowledge/knowledge.service";
 import { RETRIEVER, type Hit, type Retriever } from "../../knowledge/retriever";
 import { LLM, type LlmPort } from "../../llm/llm.port";
-import type { Evidence, ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
+import type { DocumentInput, Evidence, ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
 import { numbersMissingFrom } from "./numbers";
-import { EXPERT_SYSTEM } from "./prompts";
+import { EXPERT_SYSTEM, EXPERT_TOOLS_NOTE } from "./prompts";
 import { ExpertAnswer } from "./schemas";
 
 export interface Material {
@@ -44,6 +45,12 @@ export function verifyClaims(claims: ExpertAnswer["claims"], materials: Material
   return { kept, dropped };
 }
 
+/** Документ родителя как материал для цитат: поля и их дословные цитаты из самого документа. */
+export function documentMaterial(doc: DocumentInput): Material {
+  const lines = doc.fields.flatMap((f) => [`${f.fieldKey}: ${f.value}`, ...(f.quote ? [f.quote] : [])]);
+  return { slug: "document", jurisdiction: "document", nameHe: "המסמך שהעליתם", sourceUrl: "", checkedAt: "", text: `[документ родителя${doc.kind ? `, тип: ${doc.kind}` : ""}]\n${lines.join("\n")}` };
+}
+
 export const NO_DATA_RU = "В базе нет данных, которые я могу подтвердить цитатой из источника. Лучше уточнить в Битуах Леуми или в муниципалитете.";
 
 export function evidenceFromMaterials(materials: Material[]): Evidence[] {
@@ -54,6 +61,28 @@ export function evidenceFromMaterials(materials: Material[]): Evidence[] {
   }));
 }
 
+const DX_HE: Record<string, string> = {
+  adhd: "הפרעת קשב וריכוז ADHD",
+  autism: "אוטיזם",
+  developmental_delay: "עיכוב התפתחותי",
+  learning_disability: "לקות למידה",
+  epilepsy: "אפילפסיה",
+  cerebral_palsy: "שיתוק מוחין",
+  down_syndrome: "תסמונת דאון",
+  anxiety: "חרדה",
+};
+
+/** Запрос для поиска: вопрос плюс слова из профиля, чтобы «מה מגיע לי?» не искало вслепую. Модель видит исходный вопрос. */
+export function searchQuery(question: string, profile: FamilyProfile): string {
+  const f = profile.facts;
+  const hints: string[] = [];
+  if (typeof f.diagnosis === "string" && DX_HE[f.diagnosis]) hints.push(DX_HE[f.diagnosis]);
+  if (typeof f.disability_percent === "number" && f.disability_percent > 0) hints.push("נכות", "קצבת ילד נכה", "ילד עם מוגבלות");
+  if (f.needs_constant_supervision === true) hints.push("השגחה קבועה");
+  if (f.studies_in_special_education === true) hints.push("חינוך מיוחד");
+  return hints.length ? `${question} ${[...new Set(hints)].join(" ")}` : question;
+}
+
 /**
  * Эксперт на модели: поиск по базе, ответ только по материалам, у каждого утверждения дословная цитата.
  * Утверждения без цитаты снимаются; не осталось ни одного, ответ становится no_data. Ответ всегда origin=llm:
@@ -61,15 +90,26 @@ export function evidenceFromMaterials(materials: Material[]): Evidence[] {
  */
 @Injectable()
 export class LlmRightsExpert implements RightsExpertAgent {
+  private readonly log = new Logger(LlmRightsExpert.name);
+
   constructor(
     @Inject(LLM) private readonly llm: LlmPort,
     @Inject(RETRIEVER) private readonly retriever: Retriever,
     private readonly knowledge: KnowledgeService,
   ) {}
 
-  async answer(input: { question: string; profile: FamilyProfile; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
-    const hits = await this.retriever.retrieve(input.question, { city: input.profile.residence, k: 5 });
+  async answer(input: { question: string; profile: FamilyProfile; document?: DocumentInput; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
+    // агент с инструментами; если провайдер LLM их не поддерживает или цикл упал, работает прежний разовый поиск
+    if (this.llm.toolLoop && this.llm.modelsFor("expert").length) {
+      try {
+        return await this.answerAgentic(input);
+      } catch (e) {
+        this.log.warn(`эксперт с инструментами не справился, разовый поиск: ${(e as Error).message}`);
+      }
+    }
+    const hits = await this.retriever.retrieve(searchQuery(input.question, input.profile), { city: input.profile.residence, k: 5 });
     const materials = await this.loadMaterials(hits);
+    if (input.document) materials.unshift(documentMaterial(input.document));
     return this.run(input.question, input.profile, materials, input.revision);
   }
 
@@ -87,6 +127,86 @@ export class LlmRightsExpert implements RightsExpertAgent {
       out.push({ slug: b.slug, jurisdiction: b.jurisdiction, nameHe: b.nameHe, sourceUrl: refs[0]?.url ?? "", checkedAt: String(b.data.checkedAt ?? "").slice(0, 10), text: parts.join("\n\n") });
     }
     return out;
+  }
+
+  /**
+   * Эксперт-агент: получает первый поиск по вопросу и профилю, дальше сам ищет и открывает разделы больших льгот.
+   * Материалами для цитат считается только то, что вернули инструменты (seen): модель не может процитировать то, чего не видела.
+   */
+  async answerAgentic(input: { question: string; profile: FamilyProfile; document?: DocumentInput; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
+    const { profile } = input;
+    const seen = new Map<string, Material>();
+    const SHOW = 3200;
+    const remember = (m: Material, shown: string) => {
+      const cur = seen.get(m.slug);
+      if (!cur) seen.set(m.slug, { ...m, text: shown });
+      else if (!cur.text.includes(shown)) cur.text += `\n\n${shown}`;
+    };
+    const showHits = async (hits: Hit[]) => {
+      const mats = await this.loadMaterials(hits);
+      return mats
+        .map((m) => {
+          const shown = m.text.slice(0, SHOW);
+          remember(m, shown);
+          return `--- slug=${m.slug} | город/юрисдикция: ${m.jurisdiction} | ${m.nameHe} | источник: ${m.sourceUrl} | проверено: ${m.checkedAt}\n${shown}`;
+        })
+        .join("\n\n");
+    };
+
+    const docMaterial = input.document ? documentMaterial(input.document) : null;
+    if (docMaterial) seen.set(docMaterial.slug, docMaterial);
+
+    const tools = [
+      {
+        name: "search_benefits",
+        description: "Поиск льгот по смыслу в базе знаний. Возвращает карточки льгот (иврит) с темами больших льгот.",
+        schema: z.object({ query: z.string().min(2).describe("поисковый запрос, лучше на иврите, 2-8 слов") }),
+        run: async (raw: unknown) => {
+          const { query } = raw as { query: string };
+          const hits = await this.retriever.retrieve(searchQuery(query, profile), { city: profile.residence, k: 4 });
+          return (await showHits(hits)) || "ничего не найдено";
+        },
+      },
+      {
+        name: "open_section",
+        description: "Открыть раздел большой льготы по теме (диагноз, комиссия, ставки) или всю карточку, если тема не указана.",
+        schema: z.object({ slug: z.string(), topic: z.string().optional().describe("часть названия раздела из списка тем") }),
+        run: async (raw: unknown) => {
+          const { slug, topic } = raw as { slug: string; topic?: string };
+          const b = await this.knowledge.getBySlug(slug);
+          if (!b) return "такой льготы нет";
+          const sections = splitSections(b.data);
+          const t = (topic ?? "").trim().toLowerCase();
+          const matched = t ? sections.filter((s) => `${s.title} ${[...s.anchors].join(" ")}`.toLowerCase().includes(t)) : [];
+          const anchors = new Set(matched.flatMap((s) => [...s.anchors]));
+          const refs = [...b.sources].filter((r) => !t || anchors.has(r.anchor));
+          const quotes = [...new Set(refs.map((r) => r.quote))].join("\n").slice(0, 2500);
+          const card = buildMaterialCard(b.data, [...anchors]).slice(0, 6000);
+          const shown = `[карточка]\n${card}${quotes ? `\n\n[цитаты из источника]\n${quotes}` : ""}`;
+          remember(
+            { slug: b.slug, jurisdiction: b.jurisdiction, nameHe: b.nameHe, sourceUrl: refs[0]?.url ?? b.sources[0]?.url ?? "", checkedAt: String(b.data.checkedAt ?? "").slice(0, 10), text: shown },
+            shown,
+          );
+          const note = t && !matched.length ? `раздела по теме «${topic}» нет; показана общая карточка.\n` : "";
+          return `${note}темы: ${sections.map((s) => s.title).filter(Boolean).join(" | ")}\n\n${shown}`;
+        },
+      },
+    ];
+
+    const seedHits = await this.retriever.retrieve(searchQuery(input.question, profile), { city: profile.residence, k: 4 });
+    const seed = await showHits(seedHits);
+    const user = [
+      `ВОПРОС: ${input.question}`,
+      `ПРОФИЛЬ СЕМЬИ: ${JSON.stringify({ ...profile.facts, city: profile.residence ?? null })}`,
+      docMaterial ? `ДОКУМЕНТ РОДИТЕЛЯ (slug=document):\n${docMaterial.text}` : "",
+      `ПЕРВЫЙ ПОИСК (по вопросу и профилю):\n${seed || "ничего не найдено"}`,
+      input.revision
+        ? `ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ БЫЛ ОТКЛОНЁН ПРОВЕРЯЮЩИМ.\nПредыдущий ответ:\n${input.revision.previousAnswerRu}\nЗамечания:\n${input.revision.problems.map((p) => `- ${p}`).join("\n")}\nИсправь или убери каждое утверждение, к которому есть замечание; новых утверждений без цитат не добавляй.`
+        : "",
+    ].filter(Boolean).join("\n\n");
+
+    const raw = await this.llm.toolLoop!({ agent: "expert", system: EXPERT_SYSTEM + EXPERT_TOOLS_NOTE, user, tools, finalTool: { name: "save_answer", schema: ExpertAnswer }, maxSteps: 6 });
+    return this.finish(raw, [...seen.values()]);
   }
 
   async run(question: string, profile: FamilyProfile, materials: Material[], revision?: { previousAnswerRu: string; problems: string[] }): Promise<ExpertOutput> {
@@ -111,6 +231,11 @@ export class LlmRightsExpert implements RightsExpertAgent {
         if (attempt >= 1) throw e;
       }
     }
+    return this.finish(raw, materials);
+  }
+
+  /** Механика после ответа модели: цитаты без дословного совпадения снимаются, ответ без цитат становится no_data. */
+  finish(raw: ExpertAnswer, materials: Material[]): ExpertOutput {
     const { kept } = verifyClaims(raw.claims, materials);
     const noClaims = (raw.status === "answered" || raw.status === "needs_info") && kept.length === 0;
     const status = noClaims ? "no_data" : raw.status;
