@@ -168,6 +168,7 @@ describe("API: вход, документы, переписка, срок хра
 
   t("чистка: просроченное удаляется (файл и запись, чат с сообщениями), «хранить» не трогается, сбой S3 не теряет запись", async () => {
     const sweeper = app.get(SweeperService);
+    await db.extractedField.create({ data: { documentId: docId, fieldKey: "decision_date", value: "unknown", quote: "02.90.03" } });
     await db.document.update({ where: { id: docId }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await db.conversation.update({ where: { id: convId }, data: { expiresAt: new Date(Date.now() - 1000) } });
 
@@ -182,6 +183,7 @@ describe("API: вход, документы, переписка, срок хра
     expect(failed.conversations + done.conversations).toBe(1); // чат удаляется уже при первом проходе, сбой S3 его не держит
     expect(done).toMatchObject({ documents: 1, failed: 0 });
     expect(await db.document.findUnique({ where: { id: docId } })).toBeNull();
+    expect(await db.extractedField.count({ where: { documentId: docId } })).toBe(0);
     expect(storage.objects.has(docKey)).toBe(false);
     expect(await db.conversation.findUnique({ where: { id: convId } })).toBeNull();
     expect(await db.message.count({ where: { conversationId: convId } })).toBe(0);

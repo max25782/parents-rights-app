@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { he } from "@/i18n/he";
 import { dirOf, isLang, LANG_COOKIE, LANG_STORAGE, setApiLang, type Lang } from "@/i18n/lang";
@@ -29,8 +29,23 @@ function writeChoice(lang: Lang) {
   }
 }
 
+const langListeners = new Set<() => void>();
+let clientLang: Lang | null = null;
+
+function subscribeLang(onStoreChange: () => void) {
+  langListeners.add(onStoreChange);
+  return () => langListeners.delete(onStoreChange);
+}
+
+function publishLang(lang: Lang) {
+  clientLang = lang;
+  for (const listener of langListeners) listener();
+}
+
 export function LanguageProvider({ initialLang, children }: { initialLang: Lang; children: ReactNode }) {
-  const [lang, setLang] = useState<Lang>(initialLang);
+  const stored = useSyncExternalStore(subscribeLang, () => clientLang, () => null);
+  const [chosen, setChosen] = useState<Lang | null>(null);
+  const lang = chosen ?? stored ?? initialLang;
   setApiLang(lang);
 
   useEffect(() => {
@@ -39,14 +54,21 @@ export function LanguageProvider({ initialLang, children }: { initialLang: Lang;
 
   useEffect(() => {
     try {
-      const stored = localStorage.getItem(LANG_STORAGE);
-      if (isLang(stored)) setLang(stored);
+      const saved = localStorage.getItem(LANG_STORAGE);
+      if (isLang(saved)) publishLang(saved);
     } catch {
       // cookie уже задал язык
     }
   }, []);
 
-  const value: LanguageValue = { lang, t: DICT[lang], setLang };
+  const value: LanguageValue = {
+    lang,
+    t: DICT[lang],
+    setLang: (next) => {
+      setChosen(next);
+      publishLang(next);
+    },
+  };
 
   return (
     <LanguageContext.Provider value={value}>

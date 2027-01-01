@@ -12,7 +12,9 @@ export function profileQuestion(p: FamilyProfile): string {
   const f = p.facts;
   const parts: string[] = [];
   if (f.child_age_years !== undefined) parts.push(`ребёнку ${f.child_age_years} лет`);
-  if (f.diagnosis) parts.push(`диагноз: ${String(f.diagnosis)}`);
+  const diagnoses = Array.isArray(f.diagnoses) ? f.diagnoses.filter((item): item is string => typeof item === "string") : [];
+  if (diagnoses.length) parts.push(`диагнозы: ${diagnoses.join(", ")}`);
+  else if (f.diagnosis) parts.push(`диагноз: ${String(f.diagnosis)}`);
   if (f.disability_percent !== undefined) parts.push(`инвалидность ${f.disability_percent}%`);
   if (p.residence) parts.push(`город: ${p.residence}`);
   return `Какие пособия, льготы и права могут быть у семьи (${parts.join(", ") || "ребёнок с особыми потребностями"})?`;

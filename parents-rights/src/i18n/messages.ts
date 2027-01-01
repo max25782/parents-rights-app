@@ -20,6 +20,7 @@ export interface Messages {
   retry: string;
   uploadChip: string;
   noDocumentsChip: string;
+  noMoreDocs: string;
   rightsChip: string;
   confirmField: string;
   photo: string;

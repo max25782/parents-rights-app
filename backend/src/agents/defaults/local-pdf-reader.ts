@@ -7,7 +7,9 @@ import path from "node:path";
 import { Injectable } from "@nestjs/common";
 import { createWorker, type Worker } from "tesseract.js";
 import { AgentNotConnectedError, type DocumentReaderAgent, type ReadResult } from "../contracts";
-import { extractFactsRules } from "./fact-parser";
+import { firstValidDate, hasInvalidDateToken, parseDocumentDate } from "./document-date";
+import { diagnosesInText, extractFactsRules } from "./fact-parser";
+import { normalizeDocumentText, stripEmbeddedInstructions } from "../../documents/extraction-validation";
 
 const BINARY = path.join(process.cwd(), "bin", "ocr-pdf");
 const TEXT_BIN = path.join(process.cwd(), "bin", "pdf-text");
@@ -28,29 +30,32 @@ export class LocalPdfReader implements DocumentReaderAgent {
 }
 
 export function fieldsFromText(text: string): ReadResult {
-  const clean = text.replace(/\u000c/g, "\n").replace(/[ \t]+/g, " ").trim();
+  const clean = normalizeDocumentText(stripEmbeddedInstructions(text.replace(/\u000c/g, "\n")));
   if (!clean) return { kind: "other", fields: [] };
 
   const refused = /נדח|דחיית|סירוב|отказ/i.test(clean);
   const approved = /זכאות|מאושר|אושר|אישור/i.test(clean);
   const kind = /בית משפט/.test(clean) ? "other" : refused && !approved ? "refusal" : /נכות|נכה|инвалид|רפואי/i.test(clean) ? "medical" : "other";
 
-  const parsed = extractFactsRules(clean, ["diagnosis"]);
   const fields: ReadResult["fields"] = [];
   const percent = nearestPercent(clean);
   if (percent !== undefined) {
     fields.push({ fieldKey: "disability_percent", value: String(percent), quote: windowAround(clean, `${percent}%`), ocrMatch: false });
   }
-  if (typeof parsed.facts.diagnosis === "string") {
-    fields.push({ fieldKey: "diagnosis", value: parsed.facts.diagnosis, quote: windowAround(clean, parsed.facts.diagnosis), ocrMatch: false });
+  for (const diagnosis of diagnosesInText(clean)) {
+    fields.push({ fieldKey: "diagnosis", value: diagnosis, quote: windowAround(clean, diagnosis) ?? diagnosis, ocrMatch: false });
   }
   if (refused && !approved) fields.push({ fieldKey: "decision", value: "rejected", ocrMatch: false });
   const quote = hebrewSnippet(clean);
   const explanation = explainLetter(clean);
   const reviewStart = clean.match(/ב-\s*(\d{2}\/\d{2}\/\d{4})\s*יזם/)?.[1];
   const datedInExplanation = explanation !== undefined && (/С \d{2}\/\d{2}\/\d{4}/.test(explanation) || /מ-\d{2}\/\d{2}\/\d{4}/.test(explanation));
-  const date = [...clean.matchAll(/(\d{1,2}[./]\d{1,2}[./]\d{2,4})/g)].map((match) => match[1]).find((value) => value !== reviewStart);
+  const date = firstValidDate(clean, reviewStart);
   if (date && !datedInExplanation) fields.push({ fieldKey: "decision_date", value: date, ocrMatch: false });
+  else if (!datedInExplanation && hasInvalidDateToken(clean)) {
+    const raw = [...clean.matchAll(/(\d{1,2}[./]\d{1,2}[./]\d{2,4})/g)].map((match) => match[1]).find((value) => value !== reviewStart) ?? "unrecognized";
+    fields.push({ fieldKey: "decision_date", value: "unknown", quote: raw, ocrMatch: false });
+  }
   if (explanation || quote) fields.push({ fieldKey: "benefit", value: explanation ?? "letter", quote, ocrMatch: false });
   return { kind, fields };
 }
@@ -81,10 +86,12 @@ function explainChildBenefit(text: string): string {
   const partial = /השגחה חלקית/.test(text);
   const full = /השגחה מלאה/.test(text);
   const percent = text.match(/(\d{2,3})\s*%/)?.[1];
-  const period = text.match(/מ-\s*(\d{2}\/\d{2}\/\d{4})\s*עד\s*(\d{2}\/\d{2}\/\d{4})/);
+  const periodRaw = text.match(/מ-\s*(\d{2}\/\d{2}\/\d{4})\s*עד\s*(\d{2}\/\d{2}\/\d{4})/);
+  const period = periodRaw && parseDocumentDate(periodRaw[1]) && parseDocumentDate(periodRaw[2]) ? periodRaw : null;
   const monthly = text.match(/גמלה חודשית בסכום\s*([\d,]+)/)?.[1];
   const back = text.match(/תשלום של\s*([\d,]+)/)?.[1];
-  const review = text.match(/ב-\s*(\d{2}\/\d{2}\/\d{4})\s*יזם/)?.[1];
+  const reviewRaw = text.match(/ב-\s*(\d{2}\/\d{2}\/\d{4})\s*יזם/)?.[1];
+  const review = reviewRaw ? parseDocumentDate(reviewRaw) : null;
   const anxiety = /F41\.9|חרדה/.test(text);
   const temporary = /זמני|תום הזכאות/.test(text);
   const lines = ["זו החלטה של הביטוח הלאומי על גמלת ילד נכה."];

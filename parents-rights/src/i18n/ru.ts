@@ -22,6 +22,7 @@ export const ru: Messages = {
   retry: "Повторить",
   uploadChip: "Загрузить документ",
   noDocumentsChip: "Документов пока нет",
+  noMoreDocs: "Больше нет",
   rightsChip: "Что мне положено",
   confirmField: "Верно",
   photo: "Фото",
@@ -171,6 +172,7 @@ export const ru: Messages = {
     down_syndrome: "синдром Дауна",
     approved: "одобрено",
     rejected: "отказано",
+    unrecognized: "дата не распознана",
   },
   welcomeTitle: "Вы не должны оставаться одни с юридическими проблемами",
   welcomeLead:

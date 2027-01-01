@@ -264,8 +264,8 @@ export function ChatView() {
     const childId = child.childId;
     if (child.phase !== "ready" || !childId) return;
     let cancelled = false;
-    setDocuments([]);
     async function open(idForChild: string) {
+      setDocuments([]);
       try {
         const stored = readConversationId(idForChild);
         let id = requestedId ?? (await openConversation(idForChild, createConversation));
@@ -322,14 +322,30 @@ export function ChatView() {
   }, [hasUserMessage, child.phase, child.childId]);
 
   const reading = documents.some((document) => document.status === "UPLOADED" || document.status === "PROCESSING");
+  const waitingForFollowup = documents.length > 0 && !messages.some((message) => /יש עוד מסמכים|Есть ещё документы/.test(message.text));
   useEffect(() => {
     const childId = child.childId;
-    if (!reading || child.phase !== "ready" || !childId) return;
+    if ((!reading && !waitingForFollowup) || child.phase !== "ready" || !childId) return;
     const timer = setInterval(() => {
       void showDocuments(childId, setDocuments, setFields).catch(() => undefined);
+      const id = conversationId.current;
+      if (!id) return;
+      void listMessages(id)
+        .then((rows) => {
+          const history = rows.flatMap((message) => {
+            const chat = toChat(message);
+            return chat ? [chat] : [];
+          });
+          setMessages((current) => {
+            const known = new Set(current.map((message) => message.id));
+            const added = history.filter((message) => !known.has(message.id));
+            return added.length ? [...current, ...added] : current;
+          });
+        })
+        .catch(() => undefined);
     }, 3000);
     return () => clearInterval(timer);
-  }, [reading, child.phase, child.childId]);
+  }, [reading, waitingForFollowup, child.phase, child.childId]);
 
   function applyIncoming(incoming: ChatMessage[]) {
     let reply: ChatMessage | null = null;
@@ -482,7 +498,7 @@ export function ChatView() {
                   {t.skip}
                 </button>
               )}
-              {!isTyping && message.actions?.some((action) => action.type === "upload_document") && (
+              {!isTyping && (message.actions?.some((action) => action.type === "upload_document") || /יש עוד מסמכים|Есть ещё документы/.test(message.text)) && (
                 <>
                   <Button type="button" onClick={() => fileInputRef.current?.click()}>
                     <Upload aria-hidden />
@@ -493,9 +509,9 @@ export function ChatView() {
                     variant="secondary"
                     size="sm"
                     disabled={locked}
-                    onClick={() => void submit(t.noDocumentsChip)}
+                    onClick={() => void submit(/יש עוד מסמכים|Есть ещё документы/.test(message.text) ? t.noMoreDocs : t.noDocumentsChip)}
                   >
-                    {t.noDocumentsChip}
+                    {/יש עוד מסמכים|Есть ещё документы/.test(message.text) ? t.noMoreDocs : t.noDocumentsChip}
                   </Button>
                 </>
               )}

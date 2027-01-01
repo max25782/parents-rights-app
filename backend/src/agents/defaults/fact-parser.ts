@@ -15,7 +15,14 @@ const DIAGNOSES: [RegExp, string][] = [
   [/эпилепси/i, "epilepsy"],
   [/(?<![а-яёa-z0-9])цп(?![а-яёa-z0-9])|церебральн/i, "cerebral_palsy"],
   [/синдром дауна|down/i, "down_syndrome"],
+  [/ptsd|посттравм|פוסט[\s-]?טראומ/i, "ptsd"],
 ];
+
+export function diagnosesInText(text: string): string[] {
+  const found: string[] = [];
+  for (const [pattern, code] of DIAGNOSES) if (pattern.test(text) && !found.includes(code)) found.push(code);
+  return found;
+}
 
 const YES = /^(да|ага|конечно|угу|yes|верно|именно|так и есть|нужен|нужна|нужно|работаю|учится)(?![а-яёa-z0-9])|^(כן|בטח|נכון|ברור|אכן|יש|צריך|עובד|עובדת|לומד|לומדת)(?![א-ת])/i;
 const NO = /^(нет(?![а-яёa-z0-9])|no(?![а-яёa-z0-9])|не нужен|не нужна|не работаю|не учится|нету)|^(לא|אין)(?![א-ת])/i;

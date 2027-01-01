@@ -68,7 +68,9 @@ export class LlmRightsExpert implements RightsExpertAgent {
   ) {}
 
   async answer(input: { question: string; profile: FamilyProfile; revision?: { previousAnswerRu: string; problems: string[] } }): Promise<ExpertOutput> {
-    const hits = await this.retriever.retrieve(input.question, { city: input.profile.residence, k: 5 });
+    const diagnoses = Array.isArray(input.profile.facts.diagnoses) ? input.profile.facts.diagnoses.filter((item): item is string => typeof item === "string") : [];
+    const query = diagnoses.length ? `${input.question} ${diagnoses.join(" ")}` : input.question;
+    const hits = await this.retriever.retrieve(query, { city: input.profile.residence, k: 5 });
     const materials = await this.loadMaterials(hits);
     return this.run(input.question, input.profile, materials, input.revision);
   }

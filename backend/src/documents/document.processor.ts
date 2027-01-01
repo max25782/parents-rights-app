@@ -5,6 +5,8 @@ import { AgentNotConnectedError, DOCUMENT_READER, type DocumentReaderAgent } fro
 import { DOCUMENTS_QUEUE } from "../queue/queue.constants";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import { OBJECT_STORAGE, type ObjectStorage } from "../storage/object-storage";
+import { DocumentFollowupService } from "./document-followup.service";
+import { validateExtractedFields } from "./extraction-validation";
 
 /** Сколько раз пробуем прочитать документ, прежде чем сдаться (совпадает с attempts при постановке в очередь). */
 export const READ_ATTEMPTS = 3;
@@ -22,12 +24,18 @@ export class DocumentProcessor extends WorkerHost {
     private readonly db: RdsPrismaService,
     @Inject(DOCUMENT_READER) private readonly reader: DocumentReaderAgent,
     @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
+    private readonly followup: DocumentFollowupService,
   ) {
     super();
   }
 
-  async process(job: Job<{ documentId: string }>) {
-    const { documentId } = job.data;
+  async process(job: Job<{ documentId?: string; childId?: string }>) {
+    if (job.name === "followup") {
+      if (job.data.childId) await this.followup.deliver(job.data.childId);
+      return;
+    }
+    const documentId = job.data.documentId;
+    if (!documentId) return;
     const doc = await this.db.document.findUnique({ where: { id: documentId } });
     if (!doc) return; // документ уже удалён (родителем или сроком хранения)
     if (doc.status !== "UPLOADED" && doc.status !== "PROCESSING") return;
@@ -35,7 +43,8 @@ export class DocumentProcessor extends WorkerHost {
 
     try {
       const bytes = await this.storage.read(doc.s3Key);
-      const result = await this.reader.read({ mime: doc.mime, bytes });
+      const read = await this.reader.read({ mime: doc.mime, bytes });
+      const result = { ...read, fields: validateExtractedFields(read.fields, documentId) };
       // документ могли удалить, пока шло чтение
       const still = await this.db.document.findUnique({ where: { id: documentId }, select: { id: true } });
       if (!still) return;
@@ -46,29 +55,21 @@ export class DocumentProcessor extends WorkerHost {
         }),
         this.db.document.update({ where: { id: documentId }, data: { status: "NEEDS_REVIEW", kind: result.kind } }),
       ]);
-      await this.sayWhatItIs(doc.childId, result.fields);
+      await this.followup.schedule(doc.childId);
     } catch (e) {
       if (e instanceof AgentNotConnectedError) {
         await this.db.document.update({ where: { id: documentId }, data: { status: "NEEDS_REVIEW", failureCode: "READER_UNAVAILABLE" } });
+        await this.followup.schedule(doc.childId);
         return;
       }
       this.log.warn(`документ ${documentId}: чтение не удалось (${(e as Error).name})`);
       if (job.attemptsMade + 1 >= (job.opts.attempts ?? READ_ATTEMPTS)) {
         await this.db.document.update({ where: { id: documentId }, data: { status: "FAILED", failureCode: "READ_ERROR" } });
+        await this.followup.schedule(doc.childId);
         return;
       }
       throw e; // BullMQ повторит позже
     }
   }
 
-  /** Короткое объяснение документа — сообщение ассистента, не ответ на вопрос анкеты. */
-  private async sayWhatItIs(childId: string | null, fields: { fieldKey: string; value: string }[]) {
-    const explanation = fields.find((field) => field.fieldKey === "benefit" && field.value !== "letter")?.value;
-    if (!explanation || !childId) return;
-    const conversation = await this.db.conversation.findFirst({ where: { childId }, orderBy: { createdAt: "desc" } });
-    if (!conversation) return;
-    const already = await this.db.message.findFirst({ where: { conversationId: conversation.id, content: explanation } });
-    if (already) return;
-    await this.db.message.create({ data: { conversationId: conversation.id, role: "ASSISTANT", content: explanation } });
-  }
 }

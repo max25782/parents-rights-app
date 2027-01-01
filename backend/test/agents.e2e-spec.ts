@@ -28,6 +28,7 @@ Object.assign(process.env, {
   SUPABASE_JWT_SECRET: JWT_SECRET,
   S3_BUCKET_DOCS: "test-bucket",
   DAILY_MESSAGE_LIMIT: "10",
+  DOC_FOLLOWUP_MS: "400",
 });
 
 const waitFor = async (fn: () => Promise<boolean>, ms = 8000) => {
@@ -358,6 +359,45 @@ describe("Платформа агентов: интервью, права, по�
     expect(d.failureCode).toBe("READER_UNAVAILABLE");
     await http().post(`/api/documents/${docId}/fields`).set(auth(t1mfa)).send({ fieldKey: "evil_key", value: "1" }).expect(400);
     await http().post(`/api/documents/${docId}/fields`).set(auth(t1mfa)).send({ fieldKey: "disability_percent", value: "60" }).expect(201);
+  });
+
+  t("три файла подряд дают одно автосообщение, повтор того же файла дубль не создаёт", async () => {
+    const child = await makeChild();
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId: child.id }).expect(201)).body;
+    const reads: ReadResult[] = [
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "החלטת ביטוח לאומי", quote: "גמלת ילד נכה מ-01/09/2026 עד 31/08/2027" }, { fieldKey: "disability_percent", value: "75" }] },
+      { kind: "medical", fields: [{ fieldKey: "benefit", value: "מסמך רפואי", quote: "אבחנה" }, { fieldKey: "decision_date", value: "01/09/2026" }] },
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "letter", quote: "מכתב מחלקת החינוך" }] },
+    ];
+    for (const read of reads) {
+      fakes.reader = async () => read;
+      const up = await http().post("/api/documents/upload-url").set(auth(t1mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-batch"));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
+    const followups = async () =>
+      ((await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).set("Accept-Language", "he").expect(200)).body as { role: string; content: string }[]).filter(
+        (message) => message.role === "ASSISTANT" && message.content.includes("יש עוד מסמכים?"),
+      );
+    expect(await waitFor(async () => (await followups()).length === 1, 8000)).toBe(true);
+    const text = (await followups())[0].content;
+    expect(text).toContain("החלטת ביטוח לאומי");
+    expect(text).toContain("מסמך רפואי");
+    expect(text).toContain("מכתב מחלקת החינוך");
+    expect(text).toContain("https://example.test/benefit");
+    expect(text.match(/יש עוד מסמכים\?/g)).toHaveLength(1);
+    expect(text).not.toContain("02.90.03");
+
+    fakes.reader = async () => reads[0];
+    const again = await http().post("/api/documents/upload-url").set(auth(t1mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const againDoc = await db.document.findUniqueOrThrow({ where: { id: again.body.documentId } });
+    storage.simulateUpload(againDoc.s3Key, 2048, Buffer.from("%PDF-batch"));
+    await http().post(`/api/documents/${againDoc.id}/confirm`).set(auth(t1mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: againDoc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(await followups()).toHaveLength(1);
   });
 
   t("прочитанное попадает в профиль только после подтверждения родителем", async () => {

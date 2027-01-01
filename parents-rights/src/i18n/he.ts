@@ -22,6 +22,7 @@ export const he: Messages = {
   retry: "נסו שוב",
   uploadChip: "העלאת מסמך",
   noDocumentsChip: "אין לי מסמכים כרגע",
+  noMoreDocs: "אין עוד",
   rightsChip: "מה מגיע לי",
   confirmField: "נכון",
   photo: "תמונה",
@@ -165,6 +166,7 @@ export const he: Messages = {
     down_syndrome: "תסמונת דאון",
     approved: "אושר",
     rejected: "נדחה",
+    unrecognized: "התאריך לא זוהה",
   },
   welcomeTitle: "אתם לא צריכים להישאר לבד עם שאלות משפטיות",
   welcomeLead:
