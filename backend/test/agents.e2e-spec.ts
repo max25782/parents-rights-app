@@ -246,6 +246,55 @@ describe("Платформа агентов: интервью, права, по�
     expect(after).toHaveLength(0);
   });
 
+  t("удаление данных ребёнка: остаются имя и дата рождения, документы и переписка исчезают, чужой получает 403", async () => {
+    const child = (await http().post("/api/children").set(auth(t1mfa)).send({ nickname: "נועה", birthDate: "2015-06-11" }).expect(201)).body;
+    await http().patch(`/api/children/${child.id}`).set(auth(t1mfa)).send({ facts: { residence: "haifa", disability_percent: 50, diagnosis: "adhd" } }).expect(200);
+    await http().post(`/api/children/${child.id}/diagnoses`).set(auth(t1mfa)).send({ code: "adhd" }).expect(201);
+    const conv = (await http().post("/api/conversations").set(auth(t1mfa)).send({ childId: child.id }).expect(201)).body;
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1mfa)).send({ text: "שלום" }).expect(201);
+    fakes.reader = null;
+    const up = await http().post("/api/documents/upload-url").set(auth(t1mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-forget"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    await db.extractedField.create({ data: { documentId: doc.id, fieldKey: "diagnosis", value: "adhd", quote: "ADHD" } });
+
+    await http().delete(`/api/children/${child.id}/memory`).set(auth(t2)).expect(403);
+    const kept = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect(kept.facts).toMatchObject({ residence: "haifa", disability_percent: 50, diagnosis: "adhd", diagnoses: ["adhd"] });
+
+    const forgotten = await http().delete(`/api/children/${child.id}/memory`).set(auth(t1mfa)).expect(200);
+    expect(forgotten.body.nickname).toBe("נועה");
+    expect(forgotten.body.birthDate).toBe("2015-06-11");
+    expect(forgotten.body.facts).toEqual({});
+    expect(forgotten.body.diagnoses).toEqual([]);
+
+    const row = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect(row.nickname).toBe("נועה");
+    expect(row.birthDate.toISOString().slice(0, 10)).toBe("2015-06-11");
+    expect(row.facts).toEqual({});
+    expect(await db.diagnosis.count({ where: { childId: child.id } })).toBe(0);
+    expect(await db.document.count({ where: { childId: child.id } })).toBe(0);
+    expect(await db.extractedField.count({ where: { documentId: doc.id } })).toBe(0);
+    expect(storage.objects.has(doc.s3Key)).toBe(false);
+    expect(await db.conversation.count({ where: { childId: child.id } })).toBe(0);
+    expect(await db.message.count({ where: { conversationId: conv.id } })).toBe(0);
+    const audit = await db.auditLog.findFirst({ where: { action: "child.forget", entityId: child.id }, orderBy: { at: "desc" } });
+    expect(audit?.actorId).toBe(U1);
+    expect(JSON.stringify(audit?.meta ?? {})).not.toContain("haifa");
+    expect(JSON.stringify(audit?.meta ?? {})).not.toContain("adhd");
+
+    const again = (await http().get(`/api/children/${child.id}`).set(auth(t1mfa)).expect(200)).body;
+    expect(again.facts).toEqual({});
+    expect(again.diagnoses).toEqual([]);
+    const fresh = (await http().post("/api/conversations").set(auth(t1mfa)).send({ childId: child.id }).expect(201)).body;
+    const msgs = (await http().get(`/api/conversations/${fresh.id}/messages`).set(auth(t1mfa)).expect(200)).body as { content: string }[];
+    expect(msgs[0]?.content ?? "").not.toContain("חיפה");
+    expect(msgs[0]?.content ?? "").not.toContain("50%");
+    expect(msgs[0]?.content ?? "").not.toContain("הפרעת קשב");
+  });
+
   t("права в чате: ответ без LLM собирается кодом из базы, эксперт и проверяющий не нужны", async () => {
     const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
     const r = await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1)).send({ text: "Какие пособия мне положены?" }).expect(201);
@@ -301,7 +350,15 @@ describe("Платформа агентов: интервью, права, по�
 
   t("ответ LLM: проверяющий одобрил -> показываем; отклонил дважды -> закрыто", async () => {
     const profile = { facts: {}, childId: null };
-    const mk = (txt: string): ExpertOutput => ({ status: "answered", answerRu: txt, missingInfo: [], evidence: [], sources: [], origin: "llm" });
+    const mk = (txt: string): ExpertOutput => ({
+      status: "answered",
+      answerRu: txt,
+      missingInfo: [],
+      evidence: [],
+      sources: [{ slug: "disabled-child", url: "https://example.test/benefit", quote: "1 500" }],
+      claims: [{ text: txt, slug: "disabled-child", quoteHe: "1 500" }],
+      origin: "llm",
+    });
     const ok = await answerChecked({ answer: async () => mk("Хороший ответ.") }, { check: async () => approve }, { question: "q", profile });
     expect(ok.text).toContain("Хороший ответ");
     let calls = 0;
@@ -354,12 +411,12 @@ describe("Платформа агентов: интервью, права, по�
     const conv = (await http().post("/api/conversations").set(auth(t2)).send({ childId: child.id }).expect(201)).body;
 
     await http().delete(`/api/children/${child.id}/memory`).set(auth(t1)).expect(403);
-    await http().delete(`/api/children/${child.id}/memory`).set(auth(t1mfa)).expect(404);
+    await http().delete(`/api/children/${child.id}/memory`).set(auth(t1mfa)).expect(403);
     const forgotten = (await http().delete(`/api/children/${child.id}/memory`).set(auth(t2)).expect(200)).body;
 
     expect(forgotten).toMatchObject({ nickname: "Дани", birthDate: "2018-03-01", facts: {}, diagnoses: [] });
     expect(await db.document.findUnique({ where: { id: up.body.documentId } })).toBeNull();
-    await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t2)).expect(200, []);
+    await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t2)).expect(404);
   });
 
   t("документ без подключённого читающего: NEEDS_REVIEW + READER_UNAVAILABLE, можно добавить поля вручную", async () => {

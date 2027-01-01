@@ -2,9 +2,11 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 import { buildMaterialCard, splitSections } from "../../knowledge/sections";
 import { KnowledgeService } from "../../knowledge/knowledge.service";
-import { RETRIEVER, type Hit, type Retriever } from "../../knowledge/retriever";
+import { diagnosisCodes } from "../../knowledge/fact-catalog";
+import { fuseRanks, RETRIEVER, type Hit, type Retriever } from "../../knowledge/retriever";
 import { LLM, type LlmPort } from "../../llm/llm.port";
 import type { DocumentInput, Evidence, ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
+import { sourcesForClaims, withVerifiedClaims } from "../verified-answer";
 import { numbersMissingFrom } from "./numbers";
 import { EXPERT_SYSTEM, EXPERT_TOOLS_NOTE } from "./prompts";
 import { ExpertAnswer } from "./schemas";
@@ -76,7 +78,7 @@ const DX_HE: Record<string, string> = {
 export function searchQuery(question: string, profile: FamilyProfile): string {
   const f = profile.facts;
   const hints: string[] = [];
-  if (typeof f.diagnosis === "string" && DX_HE[f.diagnosis]) hints.push(DX_HE[f.diagnosis]);
+  for (const code of diagnosisCodes(f)) if (DX_HE[code]) hints.push(DX_HE[code]);
   if (typeof f.disability_percent === "number" && f.disability_percent > 0) hints.push("נכות", "קצבת ילד נכה", "ילד עם מוגבלות");
   if (f.needs_constant_supervision === true) hints.push("השגחה קבועה");
   if (f.studies_in_special_education === true) hints.push("חינוך מיוחד");
@@ -107,10 +109,19 @@ export class LlmRightsExpert implements RightsExpertAgent {
         this.log.warn(`эксперт с инструментами не справился, разовый поиск: ${(e as Error).message}`);
       }
     }
-    const hits = await this.retriever.retrieve(searchQuery(input.question, input.profile), { city: input.profile.residence, k: 5 });
+    const hits = await this.retrieveForProfile(input.question, input.profile);
     const materials = await this.loadMaterials(hits);
     if (input.document) materials.unshift(documentMaterial(input.document));
     return this.run(input.question, input.profile, materials, input.revision);
+  }
+
+  /** Ищем по вопросу и отдельно по каждому диагнозу, затем склеиваем льготы без повторов. */
+  private async retrieveForProfile(question: string, profile: FamilyProfile) {
+    const codes = diagnosisCodes(profile.facts);
+    const queries = [question, ...codes.map((code) => `${question} ${code}`)];
+    const lists = await Promise.all(queries.map((query) => this.retriever.retrieve(query, { city: profile.residence, k: 5 })));
+    const merged = fuseRanks(lists);
+    return merged.slice(0, Math.min(10, 5 + Math.max(0, codes.length - 1)));
   }
 
   async loadMaterials(hits: Hit[]): Promise<Material[]> {
@@ -237,21 +248,24 @@ export class LlmRightsExpert implements RightsExpertAgent {
   /** Механика после ответа модели: цитаты без дословного совпадения снимаются, ответ без цитат становится no_data. */
   finish(raw: ExpertAnswer, materials: Material[]): ExpertOutput {
     const { kept } = verifyClaims(raw.claims, materials);
-    const noClaims = (raw.status === "answered" || raw.status === "needs_info") && kept.length === 0;
-    const status = noClaims ? "no_data" : raw.status;
-    const used = new Set(kept.map((c) => c.slug));
-    const cited = materials.filter((m) => used.has(m.slug));
+    const cited = materials.filter((m) => kept.some((c) => c.slug === m.slug));
     const checkedAt = cited.map((m) => m.checkedAt).filter(Boolean).sort().at(-1);
-    return {
-      status,
-      answerRu: noClaims ? NO_DATA_RU : raw.answerRu,
+    const draft: ExpertOutput = {
+      status: raw.status,
+      answerRu: raw.answerRu,
       missingInfo: raw.missingInfo,
-      // проверяющему отдаются все материалы, а не только процитированные: он должен видеть и то, что эксперт мог упустить или исказить
-      evidence: status === "answered" || status === "needs_info" ? evidenceFromMaterials(materials) : [],
-      sources: kept.map((c) => ({ slug: c.slug, url: materials.find((m) => m.slug === c.slug)?.sourceUrl ?? "", quote: c.quoteHe })),
+      evidence: [],
+      sources: sourcesForClaims(kept, materials.map((m) => ({ slug: m.slug, url: m.sourceUrl }))),
+      claims: kept,
       origin: "llm",
       checkedAt,
     };
+    if ((raw.status === "answered" || raw.status === "needs_info") && kept.length === 0) {
+      return { ...draft, status: "no_data", answerRu: NO_DATA_RU, sources: [], claims: [] };
+    }
+    if (raw.status !== "answered" && raw.status !== "needs_info") return draft;
+    // проверяющему отдаются все материалы, а не только процитированные: он должен видеть и то, что эксперт мог упустить или исказить
+    return { ...withVerifiedClaims(draft, kept), evidence: evidenceFromMaterials(materials) };
   }
 }
 

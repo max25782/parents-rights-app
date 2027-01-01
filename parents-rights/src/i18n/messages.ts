@@ -64,8 +64,15 @@ export interface Messages {
   forgetting: string;
   forgetAsk: string;
   forgetYes: string;
+  change: string;
   cancel: string;
   cleared: string;
+  fieldUnknown: string;
+  diagnosisLabel: string;
+  cityLabel: string;
+  disabilityLabel: string;
+  supervisionLabel: string;
+  educationLabel: string;
   ageLine: (years: number, formatted: string) => string;
   disabilityLine: (formatted: string) => string;
   supervisionYes: string;

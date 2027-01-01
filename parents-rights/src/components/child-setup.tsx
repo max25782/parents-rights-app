@@ -8,8 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FormIssue, messageFor } from "@/i18n/errors";
 import { formatNumber } from "@/i18n/format";
-import { createChild, forgetChild, listChildren, type ChildSummary } from "@/lib/chat-api";
-import { isoDate, markChatReset, readSelectedChildId, validateChild, writeSelectedChildId } from "@/lib/selected-child";
+import { addDiagnosis, createChild, forgetChild, listChildren, removeDiagnosis, updateChild, type ChildSummary } from "@/lib/chat-api";
+import { clearConversationId, isoDate, markChatReset, readSelectedChildId, validateChild, writeSelectedChildId } from "@/lib/selected-child";
 
 export type ChildPhase = "loading" | "form" | "choose" | "ready" | "error";
 
@@ -202,31 +202,119 @@ function rememberedLines(child: ChildSummary, t: ReturnType<typeof useLanguage>[
   return lines;
 }
 
+const selectClass =
+  "flex h-12 w-full min-w-0 rounded-full border-[1.5px] border-input bg-card px-4 text-base text-foreground disabled:cursor-not-allowed disabled:opacity-50";
+
+function factText(facts: Record<string, unknown> | undefined, key: string): string {
+  const value = facts?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+function factNumber(facts: Record<string, unknown> | undefined, key: string): string {
+  const value = facts?.[key];
+  return typeof value === "number" ? String(value) : "";
+}
+
+function factBool(facts: Record<string, unknown> | undefined, key: string): string {
+  const value = facts?.[key];
+  if (value === true) return "yes";
+  if (value === false) return "no";
+  return "";
+}
+
 export function ChildCard({
   child,
   onCleared,
+  onChanged,
 }: {
   child: ChildSummary;
   onCleared: (child: ChildSummary) => void;
+  onChanged?: () => void;
 }) {
   const { lang, t } = useLanguage();
   const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [cleared, setCleared] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [nickname, setNickname] = useState(child.nickname);
+  const [birthDate, setBirthDate] = useState(child.birthDate ?? "");
+  const [disability, setDisability] = useState(factNumber(child.facts, "disability_percent"));
+  const [diagnosis, setDiagnosis] = useState(child.diagnoses?.find((item) => item.confirmedByParent)?.code ?? factText(child.facts, "diagnosis"));
+  const [city, setCity] = useState(factText(child.facts, "residence"));
+  const [supervision, setSupervision] = useState(factBool(child.facts, "needs_constant_supervision"));
+  const [education, setEducation] = useState(factBool(child.facts, "studies_in_special_education"));
   const lines = rememberedLines(child, t, lang);
+  const today = isoDate(new Date());
+  const oldestDate = new Date();
+  oldestDate.setFullYear(oldestDate.getFullYear() - 30);
+  const oldest = isoDate(oldestDate);
+
+  function openEdit() {
+    setNickname(child.nickname);
+    setBirthDate(child.birthDate ?? "");
+    setDisability(factNumber(child.facts, "disability_percent"));
+    setDiagnosis(child.diagnoses?.find((item) => item.confirmedByParent)?.code ?? factText(child.facts, "diagnosis"));
+    setCity(factText(child.facts, "residence"));
+    setSupervision(factBool(child.facts, "needs_constant_supervision"));
+    setEducation(factBool(child.facts, "studies_in_special_education"));
+    setEditing(true);
+    setConfirming(false);
+    setError(null);
+  }
 
   async function forget() {
     setPending(true);
     setError(null);
+    setToast(null);
     try {
-      onCleared(await forgetChild(child.id));
+      const cleared = await forgetChild(child.id);
+      onCleared(cleared);
+      clearConversationId(child.id);
       markChatReset();
-      setCleared(true);
+      onChanged?.();
       setConfirming(false);
+      setEditing(false);
+      setToast(t.cleared);
     } catch (forgetError) {
-      setCleared(false);
+      setToast(null);
       setError(forgetError);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function saveEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const problem = validateChild(nickname, birthDate);
+    if (problem) {
+      setError(new FormIssue(problem));
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      const facts: Record<string, unknown> = {};
+      if (disability.trim()) facts.disability_percent = Number(disability);
+      if (diagnosis) facts.diagnosis = diagnosis;
+      if (city) facts.residence = city;
+      if (supervision === "yes") facts.needs_constant_supervision = true;
+      if (supervision === "no") facts.needs_constant_supervision = false;
+      if (education === "yes") facts.studies_in_special_education = true;
+      if (education === "no") facts.studies_in_special_education = false;
+      let saved = await updateChild(child.id, { nickname: nickname.trim(), birthDate, facts, replaceFacts: true });
+      for (const item of saved.diagnoses ?? []) {
+        if (item.code !== diagnosis) await removeDiagnosis(child.id, item.id);
+      }
+      if (diagnosis && !(saved.diagnoses ?? []).some((item) => item.code === diagnosis)) {
+        await addDiagnosis(child.id, diagnosis);
+      }
+      saved = (await listChildren()).find((item) => item.id === child.id) ?? saved;
+      onCleared(saved);
+      onChanged?.();
+      setEditing(false);
+    } catch (saveError) {
+      setError(saveError);
     } finally {
       setPending(false);
     }
@@ -236,17 +324,78 @@ export function ChildCard({
     <section className="flex flex-col gap-3 rounded-2xl border bg-card p-4">
       <h2 className="text-[15px] leading-5 font-semibold">{child.nickname.trim() || t.childFallback}</h2>
       {lines.length > 0 && <p className="text-[15px] leading-[22px] text-muted-foreground">{lines.join(", ")}</p>}
-      {cleared && (
-        <p className="text-[15px] leading-[22px]" role="status">
-          {t.cleared}
+      {toast && (
+        <p className="fixed inset-x-4 bottom-20 z-20 rounded-2xl border bg-card px-4 py-3 text-[15px] leading-[22px] shadow-sm" role="status">
+          {toast}
         </p>
       )}
       {error !== null && (
         <p role="alert" className="rounded-2xl border border-warning-border bg-warning px-3 py-2 text-sm leading-5">
-          {messageFor(error, t, "errorForget")}
+          {messageFor(error, t, editing ? "errorSaveChild" : "errorForget")}
         </p>
       )}
-      {confirming ? (
+      {editing ? (
+        <form onSubmit={(event) => void saveEdit(event)} className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-nickname">{t.childNickname}</Label>
+            <Input id="edit-nickname" maxLength={40} required value={nickname} disabled={pending} onChange={(event) => setNickname(event.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-birth-date">{t.birthDate}</Label>
+            <Input id="edit-birth-date" type="date" required min={oldest} max={today} value={birthDate} disabled={pending} onChange={(event) => setBirthDate(event.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-disability">{t.disabilityLabel}</Label>
+            <Input id="edit-disability" inputMode="numeric" value={disability} disabled={pending} onChange={(event) => setDisability(event.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-diagnosis">{t.diagnosisLabel}</Label>
+            <select id="edit-diagnosis" className={selectClass} value={diagnosis} disabled={pending} onChange={(event) => setDiagnosis(event.target.value)}>
+              <option value="">{t.fieldUnknown}</option>
+              {Object.entries(t.diagnosis).map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-city">{t.cityLabel}</Label>
+            <select id="edit-city" className={selectClass} value={city} disabled={pending} onChange={(event) => setCity(event.target.value)}>
+              <option value="">{t.fieldUnknown}</option>
+              {Object.entries(t.city).map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-supervision">{t.supervisionLabel}</Label>
+            <select id="edit-supervision" className={selectClass} value={supervision} disabled={pending} onChange={(event) => setSupervision(event.target.value)}>
+              <option value="">{t.fieldUnknown}</option>
+              <option value="yes">{t.supervisionYes}</option>
+              <option value="no">{t.supervisionNo}</option>
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-education">{t.educationLabel}</Label>
+            <select id="edit-education" className={selectClass} value={education} disabled={pending} onChange={(event) => setEducation(event.target.value)}>
+              <option value="">{t.fieldUnknown}</option>
+              <option value="yes">{t.classSpecial}</option>
+              <option value="no">{t.classRegular}</option>
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" disabled={pending}>
+              {pending ? t.saving : t.save}
+            </Button>
+            <Button type="button" variant="outline" disabled={pending} onClick={() => setEditing(false)}>
+              {t.cancel}
+            </Button>
+          </div>
+        </form>
+      ) : confirming ? (
         <div role="dialog" aria-modal="true" aria-labelledby="forget-title" className="flex flex-col gap-3 rounded-xl border bg-background p-3">
           <p id="forget-title" className="text-[15px] leading-[22px]">
             {t.forgetAsk}
@@ -261,9 +410,14 @@ export function ChildCard({
           </div>
         </div>
       ) : (
-        <Button type="button" variant="secondary" disabled={pending} onClick={() => setConfirming(true)}>
-          {t.forget}
-        </Button>
+        <div className="flex flex-col gap-2">
+          <Button type="button" variant="secondary" disabled={pending} onClick={() => setConfirming(true)}>
+            {t.forget}
+          </Button>
+          <Button type="button" variant="outline" disabled={pending} onClick={openEdit}>
+            {t.change}
+          </Button>
+        </div>
       )}
     </section>
   );
@@ -272,10 +426,12 @@ export function ChildCard({
 export function ChildGate({
   selection,
   onSelect,
+  onChanged,
   withProfile = false,
 }: {
   selection: ReturnType<typeof useChildSelection>;
   onSelect?: (id: string) => void;
+  onChanged?: () => void;
   withProfile?: boolean;
 }) {
   const t = useLanguage().t;
@@ -314,7 +470,7 @@ export function ChildGate({
   }
   if (withProfile && selection.childId) {
     const selected = selection.children.find((item) => item.id === selection.childId);
-    if (selected) return <ChildCard child={selected} onCleared={selection.replace} />;
+    if (selected) return <ChildCard child={selected} onCleared={selection.replace} onChanged={onChanged} />;
   }
   return null;
 }

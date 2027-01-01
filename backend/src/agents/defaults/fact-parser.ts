@@ -1,4 +1,4 @@
-import { FACTS } from "../../knowledge/fact-catalog";
+import { FACTS, withDiagnoses } from "../../knowledge/fact-catalog";
 import { isSettlementWord, lookupSettlement } from "./settlements";
 
 const DIAGNOSES: [RegExp, string][] = [
@@ -49,7 +49,8 @@ export function extractFactsRules(text: string, expecting: string[]): ExtractedT
     facts.child_age_years = Math.floor(Number(months[1]) / 12);
   }
 
-  for (const [re, code] of DIAGNOSES) if (re.test(t)) facts.diagnosis = code;
+  const diagnoses = DIAGNOSES.filter(([re]) => re.test(t)).map(([, code]) => code);
+  if (diagnoses.length) Object.assign(facts, withDiagnoses(facts, diagnoses));
   const specialEducation = readSpecialEducation(t);
   if (specialEducation !== undefined) facts.studies_in_special_education = specialEducation;
   if (/одинок(ая|ий) (мать|мама|отец|папа|родитель)|воспитываю (один|одна|его один|её одна)|без отца|без мужа|единственный родитель/i.test(t)) facts.is_single_parent = true;

@@ -33,6 +33,49 @@ export const FACTS: Record<string, FactSpec> = {
 
 export const FACT_KEYS = Object.keys(FACTS);
 
+function addDiagnosisCode(out: string[], raw: unknown) {
+  if (typeof raw !== "string") return;
+  const code = raw.trim().toLowerCase();
+  if (code && code.length <= 60 && !out.includes(code)) out.push(code);
+}
+
+/** Коды диагнозов из профиля: сначала одиночный diagnosis, затем список. Пустые значения не выдумываются. */
+export function diagnosisCodes(facts: Record<string, unknown> | null | undefined): string[] {
+  const out: string[] = [];
+  if (!facts) return out;
+  if (Array.isArray(facts.diagnosis)) for (const item of facts.diagnosis) addDiagnosisCode(out, item);
+  else addDiagnosisCode(out, facts.diagnosis);
+  if (Array.isArray(facts.diagnoses)) for (const item of facts.diagnoses) addDiagnosisCode(out, item);
+  return out;
+}
+
+export function mergeDiagnosisCodes(...groups: string[][]): string[] {
+  const out: string[] = [];
+  for (const group of groups) for (const code of group) addDiagnosisCode(out, code);
+  return out;
+}
+
+/** Первый код остаётся в diagnosis, полный список лежит рядом. */
+export function withDiagnoses(facts: Record<string, unknown>, codes: string[]): Record<string, unknown> {
+  const next = { ...facts };
+  const clean = mergeDiagnosisCodes(codes);
+  if (!clean.length) {
+    delete next.diagnosis;
+    delete next.diagnoses;
+    return next;
+  }
+  next.diagnosis = clean[0];
+  next.diagnoses = clean;
+  return next;
+}
+
+/** Новый диагноз добавляется к уже известным. Если нового кода нет, входящие факты не трогаем. */
+export function mergeDiagnoses(existing: Record<string, unknown>, incoming: Record<string, unknown>): Record<string, unknown> {
+  const incomingCodes = diagnosisCodes(incoming);
+  if (!incomingCodes.length) return incoming;
+  return withDiagnoses(incoming, mergeDiagnosisCodes(diagnosisCodes(existing), incomingCodes));
+}
+
 /** Факты, которые можно спросить у родителя. */
 export const ASKABLE = FACT_KEYS.filter((k) => FACTS[k].questionRu !== null);
 
@@ -43,6 +86,7 @@ export const ASKABLE = FACT_KEYS.filter((k) => FACTS[k].questionRu !== null);
 export function sanitizeFacts(input: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(input ?? {})) {
+    if (key === "diagnoses") continue;
     const spec = FACTS[key];
     if (!spec) continue;
     if (spec.type === "int") {
@@ -50,10 +94,12 @@ export function sanitizeFacts(input: Record<string, unknown>): Record<string, un
       if (typeof n === "number" && Number.isInteger(n) && n >= (spec.min ?? 0) && n <= (spec.max ?? Infinity)) out[key] = n;
     } else if (spec.type === "bool") {
       if (typeof raw === "boolean") out[key] = raw;
+    } else if (key === "diagnosis") {
+      continue;
     } else if (typeof raw === "string") {
       const t = raw.trim().toLowerCase();
       if (t && t.length <= 60) out[key] = t;
     }
   }
-  return out;
+  return withDiagnoses(out, diagnosisCodes(input ?? {}));
 }
