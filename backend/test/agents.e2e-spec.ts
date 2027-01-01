@@ -561,6 +561,100 @@ describe("Платформа агентов: интервью, права, по�
     expect(reply).not.toContain("איזו אבחנה");
   });
 
+  t("два диагноза в одном документе оба попадают в Diagnosis после подтверждения", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "diagnosis", value: "ptsd" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-dx"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "מה אומר?" }).expect(201);
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "כן" }).expect(201);
+    const codes = (await db.diagnosis.findMany({ where: { childId: child.id }, orderBy: { code: "asc" } })).map((row) => row.code);
+    expect(codes).toEqual(["adhd", "ptsd"]);
+    const stored = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect((stored.facts as { diagnoses?: string[] }).diagnoses).toEqual(expect.arrayContaining(["adhd", "ptsd"]));
+  });
+
+  t("документ прочитан, но не подтверждён: диагноз не спрашивают", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "disability_percent", value: "50" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-dx2"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).not.toMatch(/איזו אבחנה|אבחנה קיבלתם|какой диагноз/i);
+    expect(await db.diagnosis.count({ where: { childId: child.id } })).toBe(0);
+  });
+
+  t("письмо БЛ 50% затем письмо школы без процента: после אין עוד процент не спрашивают", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    const reads: ReadResult[] = [
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "החלטת ביטוח לאומי", quote: "גמלת ילד נכה" }, { fieldKey: "disability_percent", value: "50" }, { fieldKey: "diagnosis", value: "anxiety" }] },
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "letter", quote: "מכתב מחלקת החינוך" }] },
+    ];
+    for (const read of reads) {
+      fakes.reader = async () => read;
+      const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-pct"));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).not.toMatch(/איזה אחוז נכות|какой процент/i);
+  });
+
+  t("40% и 70% до подтверждения дают конфликт процентов", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    for (const percent of ["40", "70"]) {
+      fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "disability_percent", value: percent }, { fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+      const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from(`%PDF-${percent}`));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
+    const percents = (await db.extractedField.findMany({ where: { document: { childId: child.id }, fieldKey: "disability_percent" } })).map((field) => field.value).sort();
+    expect(percents).toEqual(["40", "70"]);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/אחוזי נכות שונים|разн/);
+    const stored = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect((stored.facts as { disability_percent?: number }).disability_percent).toBeUndefined();
+  });
+
+  t("медицинский текст без словарного диагноза: диагноз не найден", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "benefit", value: "מסמך רפואי", quote: "נבדק במרפאה" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-nodx"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "документов больше нет" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/диагноз не найден/i);
+    expect(reply).not.toMatch(/Какой диагноз вам указали/);
+  });
+
+  t("אין עוד во время PROCESSING: документы ещё читаются", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    await db.document.create({
+      data: { ownerId: U4, childId: child.id, s3Key: `e2e/processing-${child.id}`, mime: "application/pdf", status: "PROCESSING" },
+    });
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/עדיין נקראים|ещё читаются/);
+    expect(reply).not.toMatch(/איזו אבחנה|אבחנה קיבלתם/);
+  });
+
   // ---------- обжалования ----------
   let refusalDoc: string;
   let appealId: string;

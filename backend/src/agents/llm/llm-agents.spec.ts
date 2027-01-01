@@ -6,7 +6,7 @@ import type { AgentName, FamilyProfile } from "../contracts";
 import { AgentNotConnectedError } from "../contracts";
 import { answerChecked } from "../pipeline";
 import { LlmChecker, strictest, withNumberCheck } from "./llm-checker";
-import { LlmRightsExpert, verifyClaims, type Material } from "./llm-expert";
+import { LlmRightsExpert, searchQuery, verifyClaims, type Material } from "./llm-expert";
 import { CheckResult, ExpertAnswer } from "./schemas";
 import { SmartRightsExpert } from "./smart-expert";
 
@@ -246,6 +246,9 @@ describe("поиск по всем диагнозам", () => {
     expect(out.status).toBe("answered");
     expect(out.answerRu).toContain("право");
     expect(out.answerRu).not.toContain("draft");
+  });
+  it("PTSD из профиля попадает в поисковую подсказку", () => {
+    expect(searchQuery("что положено?", { facts: { diagnosis: "ptsd", diagnoses: ["ptsd"] }, childId: null })).toContain("PTSD");
   });
   it("пустой диагноз не выдумывается и не ломает поиск", async () => {
     const queries: string[] = [];

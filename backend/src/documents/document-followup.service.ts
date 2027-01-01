@@ -2,9 +2,10 @@ import { InjectQueue } from "@nestjs/bullmq";
 import { Injectable, Logger } from "@nestjs/common";
 import type { Queue } from "bullmq";
 import { KnowledgeService } from "../knowledge/knowledge.service";
-import { sanitizeFacts } from "../knowledge/fact-catalog";
+import { diagnosisCodes, mergeDiagnosisCodes, sanitizeFacts, withDiagnoses } from "../knowledge/fact-catalog";
 import { DOCUMENTS_QUEUE } from "../queue/queue.constants";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
+import { aggregateChildDocuments } from "./child-document-profile";
 import { batchKey, composeFollowup, documentSignature, type FollowupLang } from "./document-followup";
 
 @Injectable()
@@ -60,6 +61,15 @@ export class DocumentFollowupService {
     const facts = { ...sanitizeFacts(child.facts as Record<string, unknown>) };
     const age = Math.floor((Date.now() - child.birthDate.getTime()) / (365.25 * 86_400_000));
     facts.child_age_years = age;
+    const aggregated = aggregateChildDocuments(childId, docs.map((doc) => ({
+      id: doc.id,
+      childId: doc.childId,
+      kind: doc.kind,
+      status: doc.status,
+      failureCode: doc.failureCode,
+      fields: doc.fields.map((field) => ({ fieldKey: field.fieldKey, value: field.value, quote: field.quote, parentConfirmed: field.parentConfirmed })),
+    })));
+    Object.assign(facts, withDiagnoses(facts, mergeDiagnosisCodes(diagnosisCodes(facts), diagnosisCodes(aggregated.questionFacts))));
     const residence = typeof facts.residence === "string" ? facts.residence : undefined;
     let benefits: Awaited<ReturnType<KnowledgeService["assess"]>> = [];
     try {
