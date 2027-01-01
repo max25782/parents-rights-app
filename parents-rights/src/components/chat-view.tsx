@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ChangeEvent,
@@ -19,27 +20,27 @@ import {
 } from "lucide-react";
 
 import { ChildGate, useChildSelection } from "@/components/child-setup";
+import { DocumentReviewCard } from "@/components/document-review-card";
 import { useLanguage } from "@/components/language-provider";
+import { useChildDocuments } from "@/components/use-child-documents";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { DICT } from "@/i18n/dictionaries";
 import { messageFor } from "@/i18n/errors";
-import type { Messages } from "@/i18n/messages";
 import {
   ApiError,
+  announceDocument,
   createConversation,
   confirmDocumentFields,
-  getDocumentFields,
-  listDocuments,
+  isReadDone,
   listMessages,
   sendMessageStream,
   uploadDocument,
-  type ApiDocument,
-  type DocumentField,
   type ApiMessage,
   type ChatAction,
 } from "@/lib/chat-api";
-import { isId, openConversation, readChatReset, readConversationId, writeConversationId } from "@/lib/selected-child";
+import { claimAnnounce, completeAnnounce, isAwaitingAnnounce, isUploadedNow, postponeAnnounce } from "@/lib/announce-queue";
+import { isId, openConversation, useChatReset, readConversationId, writeConversationId } from "@/lib/selected-child";
 import { wordDelayMs, wordPrefixes } from "@/lib/type-reply";
 import { cn } from "@/lib/utils";
 
@@ -52,18 +53,9 @@ type ChatMessage = {
 
 const WELCOME_ID = "welcome";
 
-function fieldLine(field: DocumentField, t: Messages): string {
-  const label = t.field[field.fieldKey] ?? t.fieldGeneric;
-  const raw = t.fieldValue[field.value] ?? field.value;
-  const value = field.fieldKey === "disability_percent" ? `${raw}%` : raw;
-  return `${label}: ${value}`;
-}
-
-function documentCaption(document: ApiDocument, readFields: DocumentField[], t: Messages): string {
-  if (document.status === "UPLOADED" || document.status === "PROCESSING" || document.status === "UPLOADING") return t.docReading;
-  if (document.failureCode === "READER_UNAVAILABLE") return t.docNotRead;
-  if (document.status === "FAILED" || readFields.length === 0) return t.docTextMissing;
-  return readFields.map((field) => (field.fieldKey === "benefit" && field.value !== "letter" ? field.value : field.fieldKey === "benefit" && field.quote ? field.quote : fieldLine(field, t))).join("\n");
+/** Текст кнопки сохраняется в истории сообщением родителя: показываем его по словарю, а не как записан. */
+function isNoDocumentsReply(text: string): boolean {
+  return Object.values(DICT).some((dict) => dict.noDocumentsChip === text);
 }
 
 function MessageBody({ text, typing }: { text: string; typing: boolean }) {
@@ -78,26 +70,6 @@ function MessageBody({ text, typing }: { text: string; typing: boolean }) {
       ))}
     </div>
   );
-}
-
-async function showDocuments(
-  childId: string,
-  setDocuments: (rows: ApiDocument[]) => void,
-  setFields: (rows: Record<string, DocumentField[]>) => void,
-): Promise<void> {
-  const rows = (await listDocuments()).filter((row) => row.childId === childId);
-  setDocuments(rows);
-  const detailed = await Promise.all(
-    rows
-      .filter((row) => row.status === "NEEDS_REVIEW" || row.status === "READY")
-      .map(async (row) => [row.id, await getDocumentFields(row.id)] as const),
-  );
-  setFields(Object.fromEntries(detailed));
-}
-
-function statusLabel(text: string | null, fallback: string): string {
-  const raw = (text ?? "").trim().replace(/[.\u2026]+$/u, "").trim();
-  return raw || fallback;
 }
 
 function useReducedMotion(): boolean {
@@ -135,23 +107,23 @@ function toChat(message: ApiMessage): ChatMessage | null {
 /** Экран 3: разговор с ассистентом. Сообщения уходят в бэкенд. */
 export function ChatView() {
   const t = useLanguage().t;
+  const chatEpoch = useChatReset();
   const requestedParam = useSearchParams().get("conversation");
   const requestedId = isId(requestedParam) ? requestedParam : undefined;
   const child = useChildSelection();
   const [messages, setMessages] = useState<ChatMessage[]>([{ id: WELCOME_ID, role: "assistant", text: "" }]);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
   const [typingId, setTypingId] = useState<string | null>(null);
   const [shown, setShown] = useState("");
   const [announcement, setAnnouncement] = useState("");
   const [canRetry, setCanRetry] = useState(false);
   const [retryText, setRetryText] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [loadedDocuments, setDocuments] = useState<ApiDocument[]>([]);
-  const [fields, setFields] = useState<Record<string, DocumentField[]>>({});
-  const [ready, setReady] = useState(false);
-  const [chatEpoch, setChatEpoch] = useState("");
+  /** разговор, историю которого уже показали: только в него бот объясняет документы */
+  const [opened, setOpened] = useState<{ id: string; childId: string } | null>(null);
+  const { documents, fields, isReading, refresh } = useChildDocuments(child.childId);
   const [error, setError] = useState<unknown>(null);
   const [errorFallback, setErrorFallback] = useState<"errorOpenChat" | "errorShowDocuments" | "errorReply" | "errorUpload" | "errorSaveChildFirst">("errorOpenChat");
   const reducedMotion = useReducedMotion();
@@ -170,7 +142,7 @@ export function ChatView() {
     setTrackedRequest(requestedId);
     setTypingId(null);
     setShown("");
-    setStatus(null);
+    setIsChecking(false);
     setPending(false);
   }
 
@@ -179,6 +151,15 @@ export function ChatView() {
   }, [requestedId]);
 
   const locked = pending || typingId !== null;
+  const ready = opened !== null;
+  const hasDocuments = documents.length > 0;
+  const documentLine = uploading
+    ? t.uploading
+    : isReading || documents.some((document) => isReadDone(document) && isAwaitingAnnounce(document.id))
+      ? t.docUploadedReading
+      : documents.some((document) => isUploadedNow(document.id) && (document.status === "FAILED" || document.failureCode))
+        ? t.docUnreadLine
+        : null;
 
   function handleScroll() {
     const log = logRef.current;
@@ -199,7 +180,7 @@ export function ChatView() {
       ignoreScroll.current = false;
     });
     return () => cancelAnimationFrame(frame);
-  }, [messages, shown, pending, status, error, loadedDocuments]);
+  }, [messages, shown, pending, isChecking, error, documentLine]);
 
   function finishTyping() {
     if (!typingRef.current) return;
@@ -254,13 +235,6 @@ export function ChatView() {
   }, [typingId]);
 
   useEffect(() => {
-    const sync = () => setChatEpoch(readChatReset());
-    sync();
-    window.addEventListener("parents-rights-chat-reset", sync);
-    return () => window.removeEventListener("parents-rights-chat-reset", sync);
-  }, []);
-
-  useEffect(() => {
     const childId = child.childId;
     if (child.phase !== "ready" || !childId) return;
     let cancelled = false;
@@ -288,12 +262,11 @@ export function ChatView() {
           });
         }
         if (cancelled) return;
-        setReady(true);
+        setOpened({ id, childId: idForChild });
         const hasUser = history.some((message) => message.role === "user");
         setMessages(hasUser ? [{ id: WELCOME_ID, role: "assistant", text: "" }, ...history] : history.length > 0 ? history : [{ id: WELCOME_ID, role: "assistant", text: "" }]);
-        if (!hasUser) setDocuments([]);
         try {
-          if (!cancelled && hasUser) await showDocuments(idForChild, setDocuments, setFields);
+          if (!cancelled) await refresh();
         } catch (docsError) {
           if (!cancelled) {
             setErrorFallback("errorShowDocuments");
@@ -311,26 +284,36 @@ export function ChatView() {
     return () => {
       cancelled = true;
     };
-  }, [child.phase, child.childId, requestedId, chatEpoch]);
+  }, [child.phase, child.childId, requestedId, chatEpoch, refresh]);
 
-  const hasUserMessage = messages.some((message) => message.role === "user");
-  useEffect(() => {
-    const childId = child.childId;
-    if (!hasUserMessage || child.phase !== "ready" || !childId) return;
-    void showDocuments(childId, setDocuments, setFields).catch(() => undefined);
-  }, [hasUserMessage, child.phase, child.childId]);
+  const showAnnounced = useEffectEvent((conversation: string, messagesFromBot: ApiMessage[]) => {
+    if (conversationId.current !== conversation) return;
+    const incoming = messagesFromBot.flatMap((message) => {
+      const chat = toChat(message);
+      return chat ? [chat] : [];
+    });
+    setMessages((prev) => [...prev, ...incoming.filter((message) => !prev.some((known) => known.id === message.id))]);
+    const reply = incoming.at(-1);
+    if (reply && !busyRef.current && !typingRef.current) startTyping(reply.id, reply.text);
+  });
 
-  // при смене ребёнка не показываем документы предыдущего, пока грузятся новые
-  const documents = loadedDocuments.filter((row) => row.childId === child.childId);
-  const reading = documents.some((document) => document.status === "UPLOADED" || document.status === "PROCESSING");
+  // прочитанный документ бот объясняет сам, по одному запросу на документ
   useEffect(() => {
-    const childId = child.childId;
-    if (!reading || child.phase !== "ready" || !childId) return;
-    const timer = setInterval(() => {
-      void showDocuments(childId, setDocuments, setFields).catch(() => undefined);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [reading, child.phase, child.childId]);
+    if (!opened || opened.childId !== child.childId) return;
+    for (const document of documents) {
+      if (!isReadDone(document) || !claimAnnounce(document.id)) continue;
+      announceDocument(opened.id, document.id)
+        .then((incoming) => {
+          completeAnnounce(document.id);
+          showAnnounced(opened.id, incoming);
+        })
+        .catch((announceError: unknown) => {
+          postponeAnnounce(document.id);
+          setErrorFallback("errorShowDocuments");
+          setError(announceError);
+        });
+    }
+  }, [documents, opened, child.childId]);
 
   function applyIncoming(incoming: ChatMessage[]) {
     let reply: ChatMessage | null = null;
@@ -342,7 +325,7 @@ export function ChatView() {
       const known = new Set(withoutLocal.map((message) => message.id));
       return [...withoutLocal, ...incoming.filter((message) => !known.has(message.id))];
     });
-    setStatus(null);
+    setIsChecking(false);
     setPending(false);
     if (reply) startTyping(reply.id, reply.text);
   }
@@ -355,13 +338,13 @@ export function ChatView() {
     setError(null);
     setCanRetry(false);
     setPending(true);
-    setStatus(null);
+    setIsChecking(false);
     setRetryText(text);
     if (!retry) setMessages((prev) => [...prev, { id: `local-${Date.now()}`, role: "user", text }]);
     let gotMessages = false;
     try {
       await sendMessageStream(id, text, (event) => {
-        if (event.event === "status") setStatus(event.text);
+        if (event.event === "status") setIsChecking(true);
         if (event.event === "messages") {
           gotMessages = true;
           applyIncoming(event.messages.flatMap((message) => {
@@ -370,7 +353,7 @@ export function ChatView() {
           }));
         }
         if (event.event === "error") {
-          setStatus(null);
+          setIsChecking(false);
           setPending(false);
           setErrorFallback("errorReply");
           setError(new ApiError(500, "", "FAILED"));
@@ -386,7 +369,7 @@ export function ChatView() {
       });
     } catch (sendError) {
       if (!gotMessages) {
-        setStatus(null);
+        setIsChecking(false);
         setPending(false);
         setErrorFallback("errorReply");
         setError(sendError);
@@ -395,6 +378,8 @@ export function ChatView() {
     } finally {
       busyRef.current = false;
       setPending(false);
+      // ответом в чате («да, внести») поля документа могли подтвердиться
+      if (documents.length > 0) void refresh().catch(() => undefined);
     }
   }
 
@@ -417,15 +402,29 @@ export function ChatView() {
     }
     setUploading(true);
     setError(null);
+    let fallback: "errorUpload" | "errorShowDocuments" = "errorUpload";
     try {
       for (const file of files) await uploadDocument(file, child.childId);
-      await showDocuments(child.childId, setDocuments, setFields);
+      fallback = "errorShowDocuments";
+      await refresh();
     } catch (uploadError) {
-      setErrorFallback("errorUpload");
+      setErrorFallback(fallback);
       setError(uploadError);
+      // часть файлов могла загрузиться до ошибки; её уже показали, повторный сбой списка не важен
+      if (fallback === "errorUpload") await refresh().catch(() => undefined);
     } finally {
       setUploading(false);
     }
+  }
+
+  function handleConfirm(documentId: string) {
+    setError(null);
+    void confirmDocumentFields(documentId)
+      .then(refresh)
+      .catch((confirmError: unknown) => {
+        setErrorFallback("errorShowDocuments");
+        setError(confirmError);
+      });
   }
 
   return (
@@ -454,8 +453,12 @@ export function ChatView() {
       >
         {child.phase !== "ready" && <ChildGate selection={child} />}
         {child.phase === "ready" && messages.map((message) => {
+          const isChipReply = message.role === "user" && isNoDocumentsReply(message.text);
+          // документ уже есть: «документов пока нет» на экране не оставляем (в истории на сервере реплика цела)
+          if (isChipReply && hasDocuments) return null;
           const isTyping = message.id === typingId;
-          const visible = message.id === WELCOME_ID ? t.welcome : isTyping ? shown : message.text;
+          const stored = isChipReply ? t.noDocumentsChip : message.text;
+          const visible = message.id === WELCOME_ID ? t.welcome : isTyping ? shown : stored;
           return (
             <div
               key={message.id}
@@ -489,15 +492,17 @@ export function ChatView() {
                     <Upload aria-hidden />
                     {t.uploadChip}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={locked}
-                    onClick={() => void submit(t.noDocumentsChip)}
-                  >
-                    {t.noDocumentsChip}
-                  </Button>
+                  {!hasDocuments && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={locked}
+                      onClick={() => void submit(t.noDocumentsChip)}
+                    >
+                      {t.noDocumentsChip}
+                    </Button>
+                  )}
                 </>
               )}
               {!isTyping && message.actions?.some((action) => action.type === "open_rights") && child.childId && (
@@ -508,37 +513,14 @@ export function ChatView() {
             </div>
           );
         })}
-        {documents.map((document) => {
-          const readFields = fields[document.id] ?? [];
-          const canConfirm = readFields.some((field) => !field.parentConfirmed && (field.fieldKey === "disability_percent" || field.fieldKey === "diagnosis"));
-          return (
-            <div
-              key={document.id}
-              className="self-end flex max-w-[85%] flex-col gap-2 rounded-2xl rounded-ee-sm bg-secondary px-3.5 py-2 text-[15px] leading-[22px]"
-            >
-              <span>{document.mime === "application/pdf" ? "PDF" : t.photo}</span>
-              <span className="text-xs break-words whitespace-pre-wrap text-muted-foreground" dir="auto">{documentCaption(document, readFields, t)}</span>
-              {canConfirm && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={pending}
-                  onClick={() => {
-                    const childId = child.childId;
-                    if (!childId) return;
-                    void confirmDocumentFields(document.id).then(() => showDocuments(childId, setDocuments, setFields));
-                  }}
-                >
-                  {t.confirmField}
-                </Button>
-              )}
-            </div>
-          );
-        })}
+        {documentLine && (
+          <p role="status" className="self-center px-1 text-[13px] leading-5 text-muted-foreground">
+            {documentLine}
+          </p>
+        )}
         {pending && !typingId && (
           <p className="self-start px-1 text-[13px] leading-5 text-muted-foreground">
-            {statusLabel(status, t.typing)}
+            {isChecking ? t.checkingRights : t.typing}
             {reducedMotion ? "…" : <TypingDots />}
           </p>
         )}
@@ -555,6 +537,8 @@ export function ChatView() {
         <div className="sr-only" aria-live="polite">{announcement}</div>
         <div ref={bottomRef} />
       </div>
+
+      <DocumentReviewCard documents={documents} fields={fields} isDisabled={pending} onConfirm={handleConfirm} />
 
       <form
         onSubmit={handleSubmit}
@@ -580,13 +564,11 @@ export function ChatView() {
         >
           <Paperclip className="size-[22px]" aria-hidden />
         </Button>
-        <Label htmlFor="reply" className="sr-only">
-          {t.replyLabel}
-        </Label>
         <Input
           id="reply"
           name="reply"
           autoComplete="off"
+          aria-label={t.replyLabel}
           placeholder={t.replyPlaceholder}
           value={draft}
           disabled={locked || uploading || !ready}

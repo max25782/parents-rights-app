@@ -1,4 +1,5 @@
 import { apiLang } from "@/i18n/lang";
+import { queueAnnounce } from "@/lib/announce-queue";
 import { ApiError, fail } from "@/lib/api-error";
 import { apiBase, authFetch } from "@/lib/auth-api";
 
@@ -75,6 +76,22 @@ interface UploadTicket {
   upload: { url: string; fields: Record<string, string> };
 }
 
+/** Документ загружен и ещё разбирается: список нужно перезапрашивать. */
+export function isBeingRead(document: ApiDocument): boolean {
+  return document.status === "UPLOADED" || document.status === "PROCESSING";
+}
+
+export function isReadDone(document: ApiDocument): boolean {
+  return document.status === "NEEDS_REVIEW" || document.status === "READY";
+}
+
+/** Бот объясняет прочитанный документ в чате. Пусто, если уже объяснял или сказать нечего. */
+export async function announceDocument(conversationId: string, documentId: string): Promise<ApiMessage[]> {
+  const res = await authFetch(apiUrl(`/conversations/${conversationId}/documents/${documentId}/announce`), { method: "POST" });
+  if (!res.ok) throw await fail(res);
+  return res.json() as Promise<ApiMessage[]>;
+}
+
 /** Кладёт файл в хранилище и привязывает его к ребёнку. */
 export async function uploadDocument(file: File, childId: string): Promise<void> {
   const mime = fileMime(file);
@@ -111,6 +128,7 @@ export async function uploadDocument(file: File, childId: string): Promise<void>
     headers: JSON_HEADERS,
   });
   if (!confirmed.ok) throw await fail(confirmed);
+  queueAnnounce(ticket.documentId);
 }
 
 export async function sendMessage(id: string, text: string): Promise<ApiMessage[]> {
@@ -336,13 +354,9 @@ export async function createChild(input: { nickname: string; birthDate: string }
   return res.json() as Promise<ChildSummary>;
 }
 
-/** Стирает сохранённые ответы о ребёнке. Имя, дата рождения и документы остаются. */
-export async function clearChildFacts(id: string): Promise<ChildSummary> {
-  const res = await authFetch(apiUrl(`/children/${id}`), {
-    method: "PATCH",
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ clearFacts: true }),
-  });
+/** Удаляет разговор, ответы, диагнозы и документы ребёнка. Остаются имя и дата рождения. */
+export async function forgetChild(id: string): Promise<ChildSummary> {
+  const res = await authFetch(apiUrl(`/children/${id}/memory`), { method: "DELETE" });
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<ChildSummary>;
 }

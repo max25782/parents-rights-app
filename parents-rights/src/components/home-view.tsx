@@ -14,13 +14,14 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { messageFor } from "@/i18n/errors";
 import { formatNumber } from "@/i18n/format";
 import { createConversation, getOverview, type Overview } from "@/lib/chat-api";
-import { writeConversationId } from "@/lib/selected-child";
+import { writeConversationId, useChatReset } from "@/lib/selected-child";
 import { cn } from "@/lib/utils";
 
 export function HomeView() {
   const { lang, t } = useLanguage();
   const router = useRouter();
   const child = useChildSelection();
+  const resetKey = useChatReset();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [errorFallback, setErrorFallback] = useState<"errorLoadPath" | "errorStartChat">("errorLoadPath");
@@ -62,7 +63,7 @@ export function HomeView() {
     return () => {
       cancelled = true;
     };
-  }, [child.phase, child.childId, documentsTick, lang]);
+  }, [child.phase, child.childId, documentsTick, resetKey, lang]);
 
   const steps = [
     {
@@ -130,7 +131,7 @@ export function HomeView() {
             <CardTitle>{t.uploadTitle}</CardTitle>
             <CardDescription>{t.uploadText}</CardDescription>
           </CardHeader>
-          <UploadActions childId={child.childId} onUploaded={() => setDocumentsTick((tick) => tick + 1)} />
+          <UploadActions key={resetKey} childId={child.childId} onUploaded={() => setDocumentsTick((tick) => tick + 1)} />
         </Card>
 
         <section className="flex flex-col gap-2">

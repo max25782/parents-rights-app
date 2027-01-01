@@ -7,7 +7,7 @@ import { ChildGate, useChildSelection } from "@/components/child-setup";
 import { useLanguage } from "@/components/language-provider";
 import { messageFor } from "@/i18n/errors";
 import { formatDate } from "@/i18n/format";
-import { listDocuments, type ApiDocument } from "@/lib/chat-api";
+import { isBeingRead, listDocuments, type ApiDocument } from "@/lib/chat-api";
 
 function fileKind(mime: string, photo: string, file: string): string {
   if (mime === "application/pdf") return "PDF";
@@ -26,21 +26,30 @@ export function DocumentsView() {
     const childId = child.childId;
     if (child.phase !== "ready" || !childId) return;
     let cancelled = false;
-    async function load(id: string) {
-      setLoading(true);
-      setError(null);
-      try {
-        const rows = await listDocuments();
-        if (!cancelled) setDocuments(rows.filter((row) => row.childId === id));
-      } catch (loadError) {
-        if (!cancelled) setError(loadError);
-      } finally {
-        if (!cancelled) setLoading(false);
+    let timer: number | undefined;
+    async function load(id: string, isFirst: boolean) {
+      if (isFirst) {
+        setLoading(true);
+        setError(null);
       }
+      let isPollNeeded = !isFirst;
+      try {
+        const rows = (await listDocuments()).filter((row) => row.childId === id);
+        if (cancelled) return;
+        setDocuments(rows);
+        isPollNeeded = rows.some(isBeingRead);
+      } catch (loadError) {
+        // сбой повторного опроса не прячет уже показанный список, пробуем ещё раз
+        if (!cancelled && isFirst) setError(loadError);
+      } finally {
+        if (!cancelled && isFirst) setLoading(false);
+      }
+      if (!cancelled && isPollNeeded) timer = window.setTimeout(() => void load(id, false), 3000);
     }
-    void load(childId);
+    void load(childId, true);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [child.phase, child.childId, lang]);
 

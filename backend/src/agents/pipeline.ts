@@ -1,4 +1,4 @@
-import type { CheckerAgent, CheckVerdict, ExpertOutput, FamilyProfile, RightsExpertAgent } from "./contracts";
+import type { CheckerAgent, CheckVerdict, DocumentInput, ExpertOutput, FamilyProfile, RightsExpertAgent } from "./contracts";
 import { AgentNotConnectedError } from "./contracts";
 
 export const FAIL_CLOSED_RU =
@@ -21,7 +21,7 @@ export interface CheckedAnswer {
 export async function answerChecked(
   expert: RightsExpertAgent,
   checker: CheckerAgent,
-  input: { question: string; profile: FamilyProfile },
+  input: { question: string; profile: FamilyProfile; document?: DocumentInput },
 ): Promise<CheckedAnswer> {
   let out = await expert.answer(input);
   const verdicts: CheckVerdict[] = [];

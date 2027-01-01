@@ -4,6 +4,7 @@ import { ASKABLE, FACTS } from "../../knowledge/fact-catalog";
 import { LLM, type LlmPort } from "../../llm/llm.port";
 import type { Intent, InterviewerAgent, RouterAgent } from "../contracts";
 import { RuleInterviewer, RuleRouter } from "../defaults/rule-agents";
+import { lookupSettlement } from "../defaults/settlements";
 import { arr } from "./schemas";
 
 const INTENTS = ["interview", "rights_question", "appeal", "clarify", "smalltalk", "out_of_scope"] as const;
@@ -76,22 +77,28 @@ export class DialogInterviewer implements InterviewerAgent {
           "Достань из сообщения родителя факты о ребёнке и семье. Сообщение может быть на русском, иврите или английском.",
           "Допустимые ключи и типы:\n" + catalog,
           "diagnosis: один из кодов adhd, autism, developmental_delay, learning_disability, epilepsy, cerebral_palsy, down_syndrome, other.",
-          "residence: haifa, tel-aviv, beer-sheva, karnei-shomron или other:<город латиницей через дефис>.",
+          "residence: только если наш вопрос был про город, и только код из справочника (haifa, tel-aviv, beer-sheva, karnei-shomron и другие известные города). Не выдумывай город и не записывай город в другие поля.",
+          "Имя ребёнка не является фактом каталога и сюда не возвращается. Название города никогда не является именем ребёнка и не является диагнозом.",
           "bool-факты: true или false. Значения писать только те, что родитель назвал прямо; ничего не додумывай. Если родитель отвечает «да»/«нет» на наш вопрос, это значение факта из нашего вопроса.",
           "Если сообщение не содержит фактов (это вопрос или болтовня), верни пустой список.",
         ].join("\n"),
         user: `Наш вопрос родителю: ${questionOf(input.expecting[0])}\nИзвестные факты: ${JSON.stringify(input.facts)}\n\nСообщение родителя:\n${input.userText.slice(0, 600)}`,
       });
-      const facts = { ...Object.fromEntries(r.facts.filter((f) => ASKABLE.includes(f.key)).map((f) => [f.key, f.value])), ...base.facts };
+      const fromModel = Object.fromEntries(r.facts.filter((f) => ASKABLE.includes(f.key)).map((f) => [f.key, f.value]));
+      // город моделью не принимаем: его подтверждает только справочник в правилах, и только как ответ на вопрос о городе
+      delete fromModel.residence;
+      if (typeof fromModel.diagnosis === "string" && /[\u0590-\u05FF]/.test(fromModel.diagnosis)) delete fromModel.diagnosis;
+      if (input.expecting[0] === "residence" || lookupSettlement(input.userText)) delete fromModel.diagnosis;
+      const facts = { ...fromModel, ...base.facts };
       const skipped = base.skipped.length || !r.dontKnow || !input.expecting[0] ? base.skipped : [input.expecting[0]];
-      return { facts, skipped };
+      return base.childName ? { facts, skipped, childName: base.childName } : { facts, skipped };
     } catch (e) {
       this.log.warn(`LLM-интервьюер недоступен, правила: ${(e as Error).message}`);
       return base;
     }
   }
 
-  async ask(input: { fact: string; facts: Record<string, unknown>; lastUserText?: string }): Promise<string> {
+  async ask(input: { fact: string; facts: Record<string, unknown>; lastUserText?: string; childName?: string; city?: string }): Promise<string> {
     const canonical = await this.rules.ask(input);
     if (!this.on) return canonical;
     try {
@@ -102,10 +109,13 @@ export class DialogInterviewer implements InterviewerAgent {
         system: [
           "Ты дружелюбный помощник для родителей детей с особыми потребностями. Задай родителю ОДИН короткий вопрос по смыслу образца. Пиши на языке последнего сообщения родителя (иврит или русский; по умолчанию иврит).",
           "Без сведений о льготах, суммах и сроках. Не задавай других вопросов.",
+          "Имя ребёнка бери только из поля «имя ребёнка». Город никогда не подставляй как имя ребёнка и не обращайся к ребёнку по названию города.",
         ].join("\n"),
-        user: `Образец вопроса: ${canonical}\nПоследнее сообщение родителя: ${(input.lastUserText ?? "").slice(0, 300)}`,
+        user: `Образец вопроса: ${canonical}\nИмя ребёнка: ${input.childName || "неизвестно"}\nГород (это не имя): ${input.city || "неизвестен"}\nПоследнее сообщение родителя: ${(input.lastUserText ?? "").slice(0, 300)}`,
       });
-      return r.text.length <= 400 && !RISKY_IN_SMALLTALK.test(r.text) ? r.text : canonical;
+      const text = r.text.length <= 400 && !RISKY_IN_SMALLTALK.test(r.text) ? r.text : canonical;
+      if (input.city && text.includes(input.city) && input.fact !== "residence") return canonical;
+      return text;
     } catch {
       return canonical;
     }

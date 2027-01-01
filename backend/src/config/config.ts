@@ -48,6 +48,8 @@ const schema = z.object({
   /// несколько моделей через запятую: берётся самый строгий вердикт
   MODEL_CHECKER: z.string().optional(),
   MODEL_ADVOCATE: z.string().optional(),
+  /// рассказчик: единственный, кто говорит с родителем; без значения говорит моделью эксперта
+  MODEL_TALKER: z.string().optional(),
   /// отправитель писем (SES). Нет значения = письма не отправляются, только лог
   MAIL_FROM: z.string().email().optional(),
   /// вход через Google; без обоих значений он выключен

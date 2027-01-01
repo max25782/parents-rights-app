@@ -36,13 +36,14 @@ export function fieldsFromText(text: string): ReadResult {
   const kind = /בית משפט/.test(clean) ? "other" : refused && !approved ? "refusal" : /נכות|נכה|инвалид|רפואי/i.test(clean) ? "medical" : "other";
 
   const parsed = extractFactsRules(clean, ["diagnosis"]);
+  if (typeof parsed.facts.diagnosis !== "string" && /F41\.9|חרדה/.test(clean)) parsed.facts.diagnosis = "anxiety";
   const fields: ReadResult["fields"] = [];
   const percent = nearestPercent(clean);
   if (percent !== undefined) {
     fields.push({ fieldKey: "disability_percent", value: String(percent), quote: windowAround(clean, `${percent}%`), ocrMatch: false });
   }
   if (typeof parsed.facts.diagnosis === "string") {
-    fields.push({ fieldKey: "diagnosis", value: parsed.facts.diagnosis, quote: windowAround(clean, parsed.facts.diagnosis), ocrMatch: false });
+    fields.push({ fieldKey: "diagnosis", value: parsed.facts.diagnosis, quote: windowAround(clean, parsed.facts.diagnosis) ?? windowAround(clean, "חרדה"), ocrMatch: false });
   }
   if (refused && !approved) fields.push({ fieldKey: "decision", value: "rejected", ocrMatch: false });
   const quote = hebrewSnippet(clean);
@@ -83,22 +84,38 @@ function explainChildBenefit(text: string): string {
   const percent = text.match(/(\d{2,3})\s*%/)?.[1];
   const period = text.match(/מ-\s*(\d{2}\/\d{2}\/\d{4})\s*עד\s*(\d{2}\/\d{2}\/\d{4})/);
   const monthly = text.match(/גמלה חודשית בסכום\s*([\d,]+)/)?.[1];
+  const monthlyFrom = text.match(/החל מחודש\s*(\d{2}\/\d{4})/)?.[1];
+  const payDay = text.match(/מועבר ב-\s*(\d{1,2})\s*לחודש/)?.[1];
   const back = text.match(/תשלום של\s*([\d,]+)/)?.[1];
+  const backPeriod = text.match(/התקופה שבין\s*(\d{2}\/\d{4})\s*[–-]\s*(\d{2}\/\d{4})/);
+  const backDate = text.match(/יועבר לחשבונך ב-\s*\.?(\d{2}\/\d{2}\/\d{4})/)?.[1];
   const review = text.match(/ב-\s*(\d{2}\/\d{2}\/\d{4})\s*יזם/)?.[1];
+  const letterDate = text.match(/(\d{1,2}\s+(?:ינואר|פברואר|מרץ|אפריל|מאי|יוני|יולי|אוגוסט|ספטמבר|אוקטובר|נובמבר|דצמבר)\s+\d{4})/)?.[1];
   const anxiety = /F41\.9|חרדה/.test(text);
   const temporary = /זמני|תום הזכאות/.test(text);
+  const renewal = text.match(/מכתב מרופא\s*-\s*([^\n]+)/)?.[1]?.trim();
+  const medicalDays = text.match(/תוך\s*(\d{2,3})\s*יום/)?.[1];
+  const legalMonths = text.match(/תוך\s*(\d{1,2})\s*חודשים/)?.[1];
+  const legalAid = text.match(/לסיוע משפטי[\s\S]{0,80}?(0\d{1,2}-\d{7})/)?.[1];
+  const noExtend = /אין בהן כדי להאריך/.test(text);
+  const benefitsList = /בל\s*61|רשימת ההטבות/.test(text);
   const lines = ["זו החלטה של הביטוח הלאומי על גמלת ילד נכה."];
+  if (letterDate) lines.push(`המכתב מתאריך ${letterDate}.`);
   if (review) lines.push(`הבדיקה מחדש החלה ב-${review}.`);
   if (period && percent) {
     lines.push(`מ-${period[1]} עד ${period[2]} נקבעו ${percent}%${partial ? " עבור השגחה חלקית" : full ? " עבור השגחה מלאה" : ""}.`);
   } else if (percent) {
     lines.push(`מצוין ${percent}%.`);
   }
-  if (temporary) lines.push("הזכאות זמנית: עד סוף התקופה צריך מסמכים רפואיים חדשים.");
-  if (monthly) lines.push(`קצבה חודשית ${monthly} ₪.`);
-  if (back) lines.push(`יש תשלום רטרו של ${back} ₪.`);
-  if (anxiety) lines.push("בפרוטוקול האבחנה: חרדה.");
-  lines.push("על החלק הרפואי אפשר לערער בתוך 90 יום. פנייה לביטוח הלאומי לא מאריכה את המועד.");
+  if (temporary) lines.push("הזכאות זמנית: לקראת תום התקופה צריך להמציא מסמכים רפואיים עדכניים.");
+  if (renewal) lines.push(`בוועדת ההמשך נדרש: מכתב מרופא ${renewal}.`);
+  if (monthly) lines.push(`קצבה חודשית ${monthly} ₪${monthlyFrom ? `, מחודש ${monthlyFrom}` : ""}${payDay ? `, התשלום מועבר ב-${payDay} לחודש` : ""}.`);
+  if (back) lines.push(`תשלום עבור התקופה ${backPeriod ? `${backPeriod[1]}–${backPeriod[2]}` : "הקודמת"}: ${back} ₪${backDate ? `, יועבר ב-${backDate}` : ""}.`);
+  if (anxiety) lines.push("בפרוטוקול הוועדה האבחנה: חרדה (F41.9).");
+  if (medicalDays) lines.push(`ערעור על הקביעה הרפואית: תוך ${medicalDays} יום מקבלת ההודעה, ערר מנומק לסניף.`);
+  if (legalMonths) lines.push(`ערעור בשאלות חוק: לבית הדין האזורי לעבודה תוך ${legalMonths} חודשים מתאריך המכתב${legalAid ? `; סיוע משפטי ${legalAid}` : ""}.`);
+  if (noExtend) lines.push("פנייה חוזרת לביטוח הלאומי או לסיוע המשפטי לא מאריכה את המועד להגשת ערעור.");
+  if (benefitsList) lines.push("למכתב מצורפת רשימת הטבות למקבלי הקצבה (בל61).");
   return lines.join(" ");
 }
 
@@ -107,7 +124,7 @@ function hebrewSnippet(text: string): string | undefined {
     .split(/\n/)
     .map((line) => line.replace(/\s+/g, " ").trim())
     .filter((line) => [...line].filter((ch) => ch >= "\u0590" && ch <= "\u05FF").length >= 8);
-  const snippet = lines.slice(0, 3).join(" ").slice(0, 240).trim();
+  const snippet = redactIds(lines.slice(0, 3).join(" ").slice(0, 240).trim());
   return snippet || undefined;
 }
 
@@ -127,7 +144,12 @@ function nearestPercent(text: string): number | undefined {
 function windowAround(text: string, needle: string): string | undefined {
   const at = text.indexOf(needle);
   if (at < 0) return undefined;
-  return text.slice(Math.max(0, at - 40), at + needle.length + 40).replace(/\s+/g, " ").trim().slice(0, 240);
+  return redactIds(text.slice(Math.max(0, at - 40), at + needle.length + 40).replace(/\s+/g, " ").trim().slice(0, 240));
+}
+
+/** Номера удостоверений в поля и цитаты не попадают: они нужны только в самом документе. */
+export function redactIds(text: string): string {
+  return text.replace(/(?<![\d/.,-])\d{8,9}(?![\d/.,-])/g, "•••");
 }
 
 let workerPromise: Promise<Worker> | undefined;

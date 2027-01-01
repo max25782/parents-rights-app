@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FormIssue, messageFor } from "@/i18n/errors";
 import { formatNumber } from "@/i18n/format";
-import { clearChildFacts, createChild, listChildren, type ChildSummary } from "@/lib/chat-api";
+import { createChild, forgetChild, listChildren, type ChildSummary } from "@/lib/chat-api";
 import { isoDate, markChatReset, readSelectedChildId, validateChild, writeSelectedChildId } from "@/lib/selected-child";
 
 export type ChildPhase = "loading" | "form" | "choose" | "ready" | "error";
@@ -220,7 +220,7 @@ export function ChildCard({
     setPending(true);
     setError(null);
     try {
-      onCleared(await clearChildFacts(child.id));
+      onCleared(await forgetChild(child.id));
       markChatReset();
       setCleared(true);
       setConfirming(false);

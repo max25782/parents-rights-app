@@ -2,12 +2,9 @@
 
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { he } from "@/i18n/he";
+import { DICT } from "@/i18n/dictionaries";
 import { dirOf, isLang, LANG_COOKIE, LANG_STORAGE, setApiLang, type Lang } from "@/i18n/lang";
 import type { Messages } from "@/i18n/messages";
-import { ru } from "@/i18n/ru";
-
-const DICT: Record<Lang, Messages> = { he, ru };
 
 interface LanguageValue {
   lang: Lang;

@@ -17,6 +17,7 @@ export interface Messages {
   replyPlaceholder: string;
   skip: string;
   typing: string;
+  checkingRights: string;
   retry: string;
   uploadChip: string;
   noDocumentsChip: string;
@@ -78,9 +79,7 @@ export interface Messages {
   docStatus: Record<string, string>;
   docUnread: string;
   docGeneric: string;
-  docReading: string;
   docNotRead: string;
-  docTextMissing: string;
   rightsTitle: string;
   rightsEmpty: string;
   rightsTalk: string;
@@ -102,6 +101,10 @@ export interface Messages {
   applyKind: Record<string, string>;
   field: Record<string, string>;
   fieldGeneric: string;
+  reviewTitle: string;
+  hide: string;
+  docUploadedReading: string;
+  docUnreadLine: string;
   fieldValue: Record<string, string>;
   welcomeTitle: string;
   welcomeLead: string;

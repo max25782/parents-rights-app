@@ -24,7 +24,9 @@ export class RuleInterviewer implements InterviewerAgent {
   async extract(input: { userText: string; expecting: string[]; facts: Record<string, unknown> }) {
     return extractFactsRules(input.userText, input.expecting);
   }
-  async ask({ fact }: { fact: string; facts: Record<string, unknown> }) {
-    return FACTS[fact]?.questionHe ?? "ספרו בבקשה עוד על הילד.";
+  async ask({ fact, childName }: { fact: string; facts: Record<string, unknown>; childName?: string }) {
+    const question = FACTS[fact]?.questionHe ?? "ספרו בבקשה עוד על הילד.";
+    if (fact === "diagnosis" && childName) return `איזו אבחנה אצל ${childName}? למשל: הפרעת קשב, אוטיזם, עיכוב התפתחותי.`;
+    return question;
   }
 }

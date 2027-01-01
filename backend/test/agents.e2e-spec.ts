@@ -19,6 +19,7 @@ const DAY = 86_400_000;
 const U1 = "33333333-3333-4333-8333-333333333333";
 const U2 = "44444444-4444-4444-8444-444444444444";
 const U3 = "55555555-5555-4555-8555-555555555555";
+const U4 = "77777777-7777-4777-8777-777777777777";
 
 Object.assign(process.env, TEST_ENV, {
   DAILY_MESSAGE_LIMIT: "10",
@@ -69,7 +70,7 @@ describe("Платформа агентов: интервью, права, по�
   const mails: { ownerId: string; kind: string }[] = [];
   const http = () => request(app.getHttpServer());
   const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
-  let t1: string, t1mfa: string, t2: string, t3: string;
+  let t1: string, t1mfa: string, t2: string, t3: string, t4: string, t4mfa: string;
   const t = (name: string, fn: () => Promise<void>) =>
     it(name, async () => {
       if (!available) return console.warn(`пропущено (нет Postgres/Redis): ${name}`);
@@ -101,6 +102,8 @@ describe("Платформа агентов: интервью, права, по�
     t1mfa = await token(U1, { aal: "aal2" });
     t2 = await token(U2, { aal: "aal2" });
     t3 = await token(U3);
+    t4 = await token(U4);
+    t4mfa = await token(U4, { aal: "aal2" });
   });
 
   afterAll(async () => {
@@ -215,7 +218,8 @@ describe("Платформа агентов: интервью, права, по�
     expect(a.msgs[0].content).not.toContain("9000"); // доход и чужие города не озвучиваются
     expect(a.msgs[0].content).not.toContain("foo");
     const yes = await send(a.conv.id, "כן");
-    expect(yes).toMatch(/^תודה, יש מספיק פרטים/); // всё главное известно: сразу ответ, а не повторный опрос
+    expect(yes).toContain("קצבת ילד נכה"); // главное известно: последний вопрос про пособие, а не повторный опрос
+    expect(yes).not.toMatch(/^תודה, יש מספיק פרטים/); // шаблонного вступления нет
     expect(yes).not.toContain("נכות"); // известное не переспрашиваем
 
     const b = await open();
@@ -228,8 +232,7 @@ describe("Платформа агентов: интервью, права, по�
 
     await http().patch(`/api/children/${child.id}`).set(auth(t1)).send({ clearFacts: true }).expect(200).expect((r) => expect(r.body.facts).toEqual({}));
     const d = await open();
-    expect(d.msgs[0].content).toMatch(/^זוכר: Дани, גיל \d+\. הכול נכון\?$/);
-    expect(d.msgs[0].content).not.toContain("נכות");
+    expect(d.msgs).toHaveLength(0); // кроме имени и возраста помнить нечего
   });
 
   t("clearFacts переписывает уже сказанную фразу «זוכר:» и стирает факты разговора", async () => {
@@ -240,9 +243,7 @@ describe("Платформа агентов: интервью, права, по�
     expect(before[0].content).toContain("נכות 50%");
     await http().patch(`/api/children/${child.id}`).set(auth(t1)).send({ clearFacts: true }).expect(200);
     const after = (await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).expect(200)).body as { content: string }[];
-    expect(after).toHaveLength(1);
-    expect(after[0].content).toMatch(/^זוכר: Дани, גיל \d+\. הכול נכון\?$/);
-    expect(after[0].content).not.toContain("נכות");
+    expect(after).toHaveLength(0);
   });
 
   t("права в чате: ответ без LLM собирается кодом из базы, эксперт и проверяющий не нужны", async () => {
@@ -345,6 +346,22 @@ describe("Платформа агентов: интервью, права, по�
     return doc.id;
   };
 
+  t("стереть и забыть: уходят документы, диагнозы, факты и переписка; имя и дата рождения остаются; нужен 2FA", async () => {
+    const child = await makeChild(t2);
+    await http().post(`/api/children/${child.id}/diagnoses`).set(auth(t2)).send({ code: "adhd" }).expect(201);
+    await http().patch(`/api/children/${child.id}`).set(auth(t2)).send({ facts: { disability_percent: 50 } }).expect(200);
+    const up = await http().post("/api/documents/upload-url").set(auth(t2)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const conv = (await http().post("/api/conversations").set(auth(t2)).send({ childId: child.id }).expect(201)).body;
+
+    await http().delete(`/api/children/${child.id}/memory`).set(auth(t1)).expect(403);
+    await http().delete(`/api/children/${child.id}/memory`).set(auth(t1mfa)).expect(404);
+    const forgotten = (await http().delete(`/api/children/${child.id}/memory`).set(auth(t2)).expect(200)).body;
+
+    expect(forgotten).toMatchObject({ nickname: "Дани", birthDate: "2018-03-01", facts: {}, diagnoses: [] });
+    expect(await db.document.findUnique({ where: { id: up.body.documentId } })).toBeNull();
+    await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t2)).expect(200, []);
+  });
+
   t("документ без подключённого читающего: NEEDS_REVIEW + READER_UNAVAILABLE, можно добавить поля вручную", async () => {
     docId = await uploadDoc();
     expect(await waitFor(async () => (await db.document.findUnique({ where: { id: docId } }))?.status === "NEEDS_REVIEW")).toBe(true);
@@ -366,6 +383,85 @@ describe("Платформа агентов: интервью, права, по�
     child = await db.child.findUniqueOrThrow({ where: { id: childId } });
     expect((child.facts as Record<string, unknown>).disability_percent).toBe(80);
     expect(await db.document.findUnique({ where: { id } }).then((d) => d?.status)).toBe("READY");
+  });
+
+  t("вопрос «מה אומר?» после документа: ответ разбором документа, поля вносятся в профиль после «כן»", async () => {
+    const id = await uploadDoc({ kind: "medical", fields: [{ fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה." }, { fieldKey: "disability_percent", value: "55", quote: "55%" }] });
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
+    const ask = await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1)).send({ text: "מה אומר?" }).expect(201);
+    const reply = ask.body[1].content as string;
+    expect(reply).toContain("גמלת ילד נכה");
+    expect(reply).toContain("נכות 55%");
+    expect(reply).not.toContain("אענה על זה");
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1)).send({ text: "כן" }).expect(201);
+    const child = await db.child.findUniqueOrThrow({ where: { id: childId } });
+    expect((child.facts as Record<string, unknown>).disability_percent).toBe(55);
+    const rows = await db.extractedField.findMany({ where: { documentId: id } });
+    expect(rows.find((f) => f.fieldKey === "disability_percent")?.parentConfirmed).toBe(true);
+  });
+
+  t("анонс документа: бот сам объясняет загруженный документ и предлагает внести поля; повтор ничего не добавляет", async () => {
+    const id = await uploadDoc({ kind: "medical", fields: [{ fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה." }, { fieldKey: "disability_percent", value: "58", quote: "58%" }] });
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
+    await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t2)).expect(404);
+    const r = await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
+    expect(r.body).toHaveLength(1);
+    expect(r.body[0].role).toBe("ASSISTANT");
+    expect(r.body[0].content).toContain("גמלת ילד נכה");
+    expect(r.body[0].content).toContain("נכות 58%");
+    const again = await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
+    expect(again.body).toEqual([]);
+  });
+
+  t("сценарий Даниэла: город не становится именем, диагноз из письма, цифры только с источником", async () => {
+    const child = (await http().post("/api/children").set(auth(t4)).send({ nickname: "דניאלה", birthDate: "2015-06-01" }).expect(201)).body;
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    const send = async (text: string) => (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text }).expect(201)).body[1].content as string;
+    const replies: string[] = [];
+    replies.push(await send("בת שלי דניאלה בת 11 50% נכות"));
+    if (/אבחנה/.test(replies[0]) && !/עיר/.test(replies[0])) replies.push(await send("לא יודע"));
+    const cityAsk = replies[replies.length - 1];
+    if (/עיר/.test(cityAsk)) replies.push(await send("קרני שומרון"));
+    const afterCity = replies[replies.length - 1];
+    expect(afterCity).not.toMatch(/קרני/);
+    expect(replies.join("\n")).not.toMatch(/אבחנה.{0,20}קרני|קרני\?/);
+
+    fakes.reader = async () => ({
+      kind: "medical",
+      fields: [
+        { fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה. מ-01/09/2026 עד 31/08/2027 נקבעו 50%. ערעור על הקביעה הרפואית: תוך 90 יום מקבלת ההודעה." },
+        { fieldKey: "diagnosis", value: "anxiety", quote: "F41.9 חרדה" },
+        { fieldKey: "disability_percent", value: "50", quote: "50%" },
+      ],
+    });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-test"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+
+    const about = await send("מה אומר?");
+    expect(about.split("\n")[0]).toMatch(/גמלת ילד נכה/);
+    expect(about.split("\n")[0]).toMatch(/דניאלה/);
+    expect(about).not.toContain("איזו אבחנה");
+    expect(about).not.toMatch(/קרני/);
+    if (/90/.test(about)) expect(about).toMatch(/לפי המכתב שלכם|https?:\/\//);
+    if (/50%/.test(about)) expect(about).toMatch(/לפי המכתב שלכם|מהמסמך|https?:\/\//);
+    const bareRule = about.replace(/לפי המכתב שלכם:[^.]*\.?/g, "").replace(/https?:\/\/\S+/g, "");
+    expect(bareRule).not.toMatch(/90\s*יום/);
+  });
+
+  t("повторный вопрос «מה אומר?»: предложение внести поля документа повторяется, диагноз из документа не переспрашивается", async () => {
+    const id = await uploadDoc({ kind: "medical", fields: [{ fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה." }, { fieldKey: "diagnosis", value: "anxiety", quote: "F41.9 חרדה" }, { fieldKey: "disability_percent", value: "50", quote: "50%" }] });
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
+    await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
+    const ask = await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1)).send({ text: "מה אומר?" }).expect(201);
+    const reply = ask.body[1].content as string;
+    expect(reply).toContain("אבחנה: חרדה");
+    expect(reply).not.toContain("איזו אבחנה");
   });
 
   // ---------- обжалования ----------

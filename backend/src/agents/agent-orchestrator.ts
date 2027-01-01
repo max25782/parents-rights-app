@@ -8,14 +8,23 @@ import {
   INTERVIEWER,
   RIGHTS_EXPERT,
   ROUTER,
+  TALKER,
   type CheckerAgent,
   type FamilyProfile,
   type InterviewerAgent,
   type Intent,
   type RightsExpertAgent,
   type RouterAgent,
+  type TalkerAgent,
+  type TalkerInput,
 } from "./contracts";
-import { answerChecked } from "./pipeline";
+import { citeAnswer, letterFigures } from "./cite-answer";
+import { documentHeader } from "./document-header";
+import { settlementBySlug } from "./defaults/settlements";
+import { answerChecked, FAIL_CLOSED_RU, type CheckedAnswer } from "./pipeline";
+import { detectLang, stripSlugs } from "./text-utils";
+
+export { stripSlugs };
 
 export interface ReplyContext {
   ownerId: string;
@@ -49,6 +58,20 @@ export type InterviewState = {
   skipped: string[];
   /** разговор открыт фразой «זוכר: …»; первое сообщение родителя: подтверждение или поправка */
   confirmingProfile?: boolean;
+  /** предложили внести в профиль поля из загруженного документа; ждём «да» или «нет» */
+  confirmingDoc?: { documentId: string; fieldIds: string[] };
+  /** документы, по которым предложение уже делали */
+  docOffered?: string[];
+  /** имя только из фразы про ребёнка; город сюда не попадает */
+  childName?: string;
+  /** отдельные поля диалога: имя, возраст, город, процент, диагноз */
+  slots?: {
+    child_name?: string;
+    child_age?: number;
+    city?: string;
+    disability_percent?: number;
+    diagnosis?: string;
+  };
 };
 
 const EMPTY: InterviewState = { step: "interview", facts: {}, expecting: [], asked: {}, skipped: [] };
@@ -59,7 +82,16 @@ const DERIVED = new Set(["child_age_months", "child_age_days"]);
 /** Базовые вопросы, если в базе знаний критерии права не заполнены. */
 const CORE_FACTS = ["child_age_years", "diagnosis", "disability_percent", "residence"];
 
+/** Спрашиваем последним, если у ребёнка есть процент инвалидности: от ответа зависит, что показывать (תעודת נכה, ילד נכה). */
+const ALLOWANCE_FACT = "receives_disabled_child_allowance";
+
+
 const CONFIRM_YES = /^(?:כן|נכון|הכול נכון|הכל נכון|בסדר|מאשר|מאשרת|да|верно|всё верно|все верно|правильно|ок|ok|yes)[.!\s]*$/iu;
+const DOC_QUESTION = /^(?:מה (?:אומר|כתוב|זה|זה אומר|המשמעות)|מה כתוב כאן|что (?:там|это|написано|здесь|в документе)|что (?:это )?значит|о чём (?:он|документ))[\s?!.]*$/iu;
+const DOC_ANALYSIS_QUESTION = "Объясни родителю, что решено в загруженном документе: на какой срок, какие суммы и даты, какой документ нужен для продления, какие сроки обжалования указаны в письме. Говори только то, что есть в документе. В конце одним предложением скажи, что ещё положено при таком решении.";
+const DOC_KEYS = ["disability_percent", "diagnosis"];
+const DIAG_CODE = /^[a-z][a-z_]{1,39}$/;
+const isRu = (t: string) => /[\u0400-\u04FF]/.test(t);
 const CONFIRM_NO = /^(?:לא|לא נכון|нет|неверно|не так|no)[.!\s]*$/iu;
 const DIAGNOSIS_HE: Record<string, string> = {
   adhd: "הפרעת קשב וריכוז",
@@ -69,8 +101,9 @@ const DIAGNOSIS_HE: Record<string, string> = {
   epilepsy: "אפילפסיה",
   cerebral_palsy: "שיתוק מוחין",
   down_syndrome: "תסמונת דאון",
+  anxiety: "חרדה",
 };
-const CITY_HE: Record<string, string> = { haifa: "חיפה", "tel-aviv": "תל אביב", "beer-sheva": "באר שבע", "karnei-shomron": "קרני שומרון" };
+const cityHe = (slug: string) => settlementBySlug(slug)?.he;
 
 export const FOOTER = (date: string) => `\n\nנתוני המאגר נבדקו: ${date}. זו הנחיה ולא התחייבות: ההחלטה היא של הגוף שנותן את ההטבה.`;
 
@@ -95,12 +128,24 @@ export class AgentOrchestrator {
     @Inject(INTERVIEWER) private readonly interviewer: InterviewerAgent,
     @Inject(RIGHTS_EXPERT) private readonly expert: RightsExpertAgent,
     @Inject(CHECKER) private readonly checker: CheckerAgent,
+    @Inject(TALKER) private readonly talker: TalkerAgent,
   ) {}
 
   async reply(ctx: ReplyContext, emit: (e: AgentEvent) => void = () => {}): Promise<ReplyResult> {
     const state: InterviewState = { ...EMPTY, ...(ctx.state as Partial<InterviewState>) };
     state.facts = { ...state.facts };
     const profile = await this.loadProfile(ctx.childId, state);
+    this.syncSlots(state, profile.facts);
+
+    if (state.confirmingDoc) {
+      const handled = await this.confirmDocOffer(ctx, state, profile, emit);
+      if (handled) return handled;
+    }
+
+    if (DOC_QUESTION.test(ctx.userText.trim())) {
+      const explained = await this.explainDocument(ctx, state, profile);
+      if (explained) return explained;
+    }
 
     if (state.confirmingProfile) {
       const handled = await this.confirmProfile(ctx, state, profile, emit);
@@ -143,7 +188,7 @@ export class AgentOrchestrator {
     let side: string | null = null;
     if (this.interviewer.converse) {
       try {
-        side = await this.interviewer.converse({ userText: ctx.userText, history: ctx.history.slice(-6), pendingFact: state.expecting[0], facts: state.facts, intent });
+        side = await this.interviewer.converse({ userText: ctx.userText, history: ctx.history.slice(-6), pendingFact: state.expecting[0], facts: this.askFacts(state), intent });
       } catch (e) {
         this.log.warn(`собеседник недоступен: ${(e as Error).message}`);
       }
@@ -152,14 +197,17 @@ export class AgentOrchestrator {
       side =
         intent === "smalltalk"
           ? "שלום! אני עוזר להבין אילו קצבאות וזכויות יכולות להיות למשפחה של ילד עם צרכים מיוחדים. נתחיל בכמה שאלות?"
-          : "אענה על זה עוד מעט: קודם כמה שאלות הבהרה.";
+          : isRu(ctx.userText)
+            ? "Не уверен, что понял вопрос. Можно сформулировать короче?"
+            : "לא בטוח שהבנתי את השאלה. אפשר לנסח אותה בקצרה?";
     }
-    const fact = state.expecting[0] ?? (await this.pickNext(profile, state));
+    const known = await this.factsFromDocument(ctx.childId);
+    const fact = state.expecting[0] ?? (await this.pickNext({ ...profile, facts: { ...known, ...profile.facts, ...state.facts } }, state));
     if (!fact) return { text: side, state };
     const next: InterviewState = { ...state, expecting: [fact], asked: { ...state.asked, [fact]: state.expecting[0] ? (state.asked[fact] ?? 0) : (state.asked[fact] ?? 0) + 1 } };
     let question: string;
     try {
-      question = await this.interviewer.ask({ fact, facts: state.facts, lastUserText: ctx.userText });
+      question = await this.askQuestion(fact, state, ctx.userText);
     } catch {
       question = "ספרו בבקשה עוד על הילד.";
     }
@@ -171,7 +219,7 @@ export class AgentOrchestrator {
     const fact = state.expecting[0];
     if (!fact) return r;
     try {
-      const q = await this.interviewer.ask({ fact, facts: state.facts });
+      const q = await this.askQuestion(fact, state);
       return { ...r, text: `${r.text}\n\n${q}` };
     } catch {
       return r;
@@ -180,17 +228,19 @@ export class AgentOrchestrator {
 
   // ---------- интервью ----------
   private async interview(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, emit: (e: AgentEvent) => void): Promise<ReplyResult> {
-    let extracted: { facts: Record<string, unknown>; skipped: string[] } = { facts: {}, skipped: [] };
+    let extracted: { facts: Record<string, unknown>; skipped: string[]; childName?: string } = { facts: {}, skipped: [] };
     try {
       extracted = await this.interviewer.extract({ userText: ctx.userText, expecting: state.expecting, facts: state.facts });
     } catch (e) {
       this.log.warn(`интервьюер не смог разобрать ответ: ${(e as Error).message}`);
     }
     const clean = sanitizeFacts(extracted.facts);
-    const gotAny = Object.keys(clean).length > 0 || extracted.skipped.length > 0;
+    if (extracted.childName) state.childName = extracted.childName;
+    const gotAny = Object.keys(clean).length > 0 || extracted.skipped.length > 0 || Boolean(extracted.childName);
     Object.assign(state.facts, clean);
     state.skipped = [...new Set([...state.skipped, ...extracted.skipped.filter((k) => ASKABLE.includes(k))])];
     if (ctx.childId && Object.keys(clean).length) await this.saveChildFacts(ctx.childId, clean);
+    this.syncSlots(state, { ...profile.facts, ...state.facts });
 
     return this.nextStep(ctx, state, profile, emit, gotAny || !ctx.history.length ? "" : "לא הבנתי את התשובה. ");
   }
@@ -198,23 +248,178 @@ export class AgentOrchestrator {
   /** Следующий вопрос по критериям базы или, когда спрашивать больше нечего, ответ про права. */
   private async nextStep(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, emit: (e: AgentEvent) => void, prefix: string): Promise<ReplyResult> {
     const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts }, residence: this.residenceOf({ ...profile.facts, ...state.facts }) };
-    const next = await this.pickNext(merged, state);
+    const offer = await this.docOffer(ctx.childId, state, merged.facts, isRu(ctx.userText));
+    if (offer) {
+      const offered = { ...state, confirmingDoc: offer.confirming, docOffered: [...(state.docOffered ?? []), offer.confirming.documentId] };
+      this.syncSlots(offered, merged.facts);
+      return { text: prefix + offer.text, state: offered };
+    }
+    const known = await this.factsFromDocument(ctx.childId);
+    const next = await this.pickNext({ ...merged, facts: { ...known, ...merged.facts } }, state);
 
     if (!next) {
       emit({ type: "status", text: "Собираю, что положено по базе…" });
-      const r = await this.rights(ctx, { ...state, expecting: [] }, merged, "תודה, יש מספיק פרטים. ", "מה מגיע לי?");
-      return { ...r, state: { ...(r.state ?? state), step: "rights", expecting: [] } };
+      const r = await this.rights(ctx, { ...state, expecting: [] }, merged, "", "מה מגיע לי?", true);
+      const rightsState: InterviewState = { ...state, ...(r.state as Partial<InterviewState>), step: "rights", expecting: [] };
+      this.syncSlots(rightsState, merged.facts);
+      return { ...r, state: rightsState };
     }
 
     state.asked[next] = (state.asked[next] ?? 0) + 1;
     state.expecting = [next];
     let question: string;
     try {
-      question = await this.interviewer.ask({ fact: next, facts: state.facts, lastUserText: ctx.userText });
+      question = await this.askQuestion(next, state, ctx.userText);
     } catch {
       question = "ספרו בבקשה עוד על הילד.";
     }
+    this.syncSlots(state, { ...merged.facts, ...known });
     return { text: prefix + question, state, actions: next === "diagnosis" ? [{ type: "upload_document" }] : undefined };
+  }
+
+  // ---------- рассказчик: единственный голос ----------
+  /** Справка эксперта -> слова для родителя. Собранное кодом из базы (deterministic) уже готовый текст и идёт как есть. */
+  private async speak(ctx: ReplyContext, profile: FamilyProfile, res: CheckedAnswer): Promise<string> {
+    const out = res.output;
+    if (!out || out.origin === "deterministic") return res.text;
+    return this.say(
+      ctx,
+      { brief: res.text, status: out.status, facts: profile.facts, quotesHe: out.sources.map((s) => s.quote ?? "").filter(Boolean), missingInfo: out.missingInfo },
+      res.text,
+    );
+  }
+
+  /** Озвучка через рассказчика. Нет рассказчика: справка как есть. Рассказчик не прошёл проверку кодом: безопасная фраза, а не сырой текст. */
+  private async say(ctx: ReplyContext, input: Omit<TalkerInput, "lang" | "question" | "history">, fallback: string): Promise<string> {
+    try {
+      return await this.talker.speak({ ...input, lang: detectLang(ctx.userText, ctx.history), question: ctx.userText, history: ctx.history.slice(-4) });
+    } catch (e) {
+      if (e instanceof AgentNotConnectedError) return fallback;
+      this.log.warn(`рассказчик не справился: ${(e as Error).message}`);
+      return input.status === "answered" || input.status === "needs_info" ? FAIL_CLOSED_RU : fallback;
+    }
+  }
+
+  // ---------- документы в разговоре ----------
+  async latestDocument(childId: string | null) {
+    if (!childId) return null;
+    return this.db.document.findFirst({ where: { childId, status: { in: ["NEEDS_REVIEW", "READY"] } }, orderBy: { uploadedAt: "desc" }, include: { fields: true } });
+  }
+
+  /** Поля загруженного документа, которых нет в профиле: предлагаем внести одной строкой. Ничего не пишем, пока родитель не ответил «да». */
+  private async docOffer(childId: string | null, state: InterviewState, facts: Record<string, unknown>, ru: boolean, force = false) {
+    const doc = await this.latestDocument(childId);
+    if (!doc || (!force && state.docOffered?.includes(doc.id))) return null;
+    const items: { id: string; part: string }[] = [];
+    for (const f of doc.fields) {
+      if (f.parentConfirmed || !DOC_KEYS.includes(f.fieldKey)) continue;
+      const raw = f.fieldKey === "disability_percent" ? Number(f.value) : f.value;
+      const clean = sanitizeFacts({ [f.fieldKey]: raw })[f.fieldKey];
+      if (clean === undefined || clean === facts[f.fieldKey]) continue;
+      if (f.fieldKey === "disability_percent") items.push({ id: f.id, part: ru ? `инвалидность ${clean}%` : `נכות ${clean}%` });
+      else {
+        const label = DIAGNOSIS_HE[String(clean)] ?? String(clean);
+        items.push({ id: f.id, part: ru ? `диагноз: ${label}` : `אבחנה: ${label}` });
+      }
+    }
+    if (!items.length) return null;
+    const list = items.map((i) => i.part).join(", ");
+    const text = ru ? `Из документа: ${list}. Внести в профиль?` : `מהמסמך שהעליתם: ${list}. לעדכן בפרופיל?`;
+    return { text, confirming: { documentId: doc.id, fieldIds: items.map((i) => i.id) } };
+  }
+
+  /** Документ глазами эксперта: читатель только достал поля, эксперт анализирует их вместе с базой знаний, рассказчик озвучивает. */
+  private async describeDocument(ctx: ReplyContext, merged: FamilyProfile, doc: NonNullable<Awaited<ReturnType<AgentOrchestrator["latestDocument"]>>>, childName?: string): Promise<string | null> {
+    const lang = detectLang(ctx.userText, ctx.history);
+    const name = childName || (await this.childNickname(ctx.childId));
+    let body: string | null = null;
+    let sourceUrls: string[] = [];
+    if (doc.fields.length) {
+      try {
+        const document = { kind: doc.kind, fields: doc.fields.map((f) => ({ fieldKey: f.fieldKey, value: f.value, quote: f.quote })) };
+        const res = await answerChecked(this.expert, this.checker, { question: DOC_ANALYSIS_QUESTION, profile: merged, document });
+        sourceUrls = (res.output?.sources ?? []).map((source) => source.url).filter(Boolean);
+        if (res.output?.origin === "llm" && (res.status === "answered" || res.status === "needs_info")) body = await this.speak(ctx, merged, res);
+      } catch (e) {
+        this.log.warn(`анализ документа экспертом не удался: ${(e as Error).message}`);
+      }
+    }
+    // эксперт недоступен или не подтвердил анализ: пояснение читателя, но всё равно через рассказчика
+    if (!body) {
+      const prose = doc.fields.find((f) => f.fieldKey === "benefit" && f.value !== "letter")?.value;
+      body = prose ? await this.say(ctx, { brief: prose, status: "answered", facts: merged.facts }, prose) : null;
+    }
+    if (!body) return null;
+    const cited = citeAnswer({ text: body, lang, sourceUrls, letterFigures: letterFigures(doc.fields) });
+    const header = documentHeader({ lang, kind: doc.kind, childName: name, fields: doc.fields });
+    return cited.startsWith(header) ? cited : `${header}\n${cited}`;
+  }
+
+  /** Бот сам заговорил после загрузки документа (вызывает фронтенд, когда документ прочитан). null: уже говорили или нечего сказать. */
+  async announceDocument(ctx: ReplyContext, documentId: string): Promise<ReplyResult | null> {
+    const doc = await this.db.document.findFirst({ where: { id: documentId, ownerId: ctx.ownerId, status: { in: ["NEEDS_REVIEW", "READY"] } }, include: { fields: true } });
+    if (!doc || doc.childId !== ctx.childId) return null;
+    const state: InterviewState = { ...EMPTY, ...(ctx.state as Partial<InterviewState>) };
+    state.facts = { ...state.facts };
+    if (state.docOffered?.includes(doc.id)) return null;
+    const profile = await this.loadProfile(ctx.childId, state);
+    const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts } };
+    const text = await this.describeDocument(ctx, merged, doc, state.childName);
+    if (!text) return null;
+    const offer = await this.docOffer(ctx.childId, state, merged.facts, detectLang(ctx.userText, ctx.history) === "ru");
+    const docOffered = [...(state.docOffered ?? []), doc.id];
+    if (offer) return { text: `${text}\n\n${offer.text}`, state: { ...state, confirmingDoc: offer.confirming, docOffered } };
+    return { text, state: { ...state, docOffered } };
+  }
+
+  /** «Что там написано?» после загрузки документа: отвечаем разбором эксперта, а не шаблоном. */
+  private async explainDocument(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile): Promise<ReplyResult | null> {
+    const doc = await this.latestDocument(ctx.childId);
+    if (!doc) return null;
+    const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts } };
+    const text = await this.describeDocument(ctx, merged, doc, state.childName);
+    if (!text) return null;
+    // родитель сам спросил про документ: предложение внести поля повторяем, даже если уже делали его раньше
+    const offer = await this.docOffer(ctx.childId, state, merged.facts, isRu(ctx.userText), true);
+    if (offer) return { text: `${text}\n\n${offer.text}`, state: { ...state, confirmingDoc: offer.confirming, docOffered: [...new Set([...(state.docOffered ?? []), doc.id])] } };
+    // вопрос интервью, на который документ уже отвечает (диагноз, процент), не повторяем
+    const pending = state.expecting[0];
+    if (pending && doc.fields.some((f) => f.fieldKey === pending)) return { text, state };
+    return this.withReask(state, { text, state });
+  }
+
+  /** Ответ на «внести в профиль?»: «да» записывает поля документа, «нет» оставляет как есть. null: сообщение не про это, идём обычным путём. */
+  private async confirmDocOffer(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, emit: (e: AgentEvent) => void): Promise<ReplyResult | null> {
+    const c = state.confirmingDoc;
+    if (!c) return null;
+    const t = ctx.userText.trim();
+    const yes = CONFIRM_YES.test(t);
+    const no = CONFIRM_NO.test(t);
+    if (!yes && !no) {
+      state.confirmingDoc = undefined;
+      return null;
+    }
+    state.confirmingDoc = undefined;
+    const ru = isRu(t);
+    if (no) return this.nextStep(ctx, state, profile, emit, ru ? "Хорошо, не вношу. " : "בסדר, לא עדכנתי. ");
+
+    const fields = await this.db.extractedField.findMany({ where: { id: { in: c.fieldIds }, document: { ownerId: ctx.ownerId } } });
+    const raw: Record<string, unknown> = {};
+    for (const f of fields) raw[f.fieldKey] = f.fieldKey === "disability_percent" ? Number(f.value) : f.value;
+    const clean = sanitizeFacts(raw);
+    Object.assign(state.facts, clean);
+    if (ctx.childId && Object.keys(clean).length) await this.saveChildFacts(ctx.childId, clean);
+    if (fields.length) await this.db.extractedField.updateMany({ where: { id: { in: fields.map((f) => f.id) } }, data: { parentConfirmed: true } });
+    const dx = fields.find((f) => f.fieldKey === "diagnosis");
+    if (dx && ctx.childId) {
+      const code = dx.value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+      if (DIAG_CODE.test(code) && !(await this.db.diagnosis.findFirst({ where: { childId: ctx.childId, code } }))) {
+        await this.db.diagnosis.create({ data: { childId: ctx.childId, code, sourceDocumentId: dx.documentId, confirmedByParent: true } });
+      }
+    }
+    const left = await this.db.extractedField.count({ where: { documentId: c.documentId, parentConfirmed: false } });
+    if (left === 0) await this.db.document.update({ where: { id: c.documentId }, data: { status: "READY" } });
+    return this.nextStep(ctx, state, profile, emit, ru ? "Обновил из документа. " : "עדכנתי מהמסמך. ");
   }
 
   // ---------- память профиля: что уже известно о ребёнке ----------
@@ -233,8 +438,9 @@ export class AgentOrchestrator {
     else if (facts.needs_constant_supervision === false) parts.push("ללא השגחה קבועה");
     if (facts.studies_in_special_education === true) parts.push("חינוך מיוחד");
     else if (facts.studies_in_special_education === false) parts.push("כיתה רגילה");
-    const city = typeof facts.residence === "string" ? CITY_HE[facts.residence] : undefined; // other:… не озвучиваем
+    const city = typeof facts.residence === "string" ? cityHe(facts.residence) : undefined; // города вне справочника не озвучиваем
     if (city) parts.push(city);
+    if (parts.length === 2) return null; // только имя и возраст: напоминать нечего, в том числе после «стереть и забыть»
     return { text: `זוכר: ${parts.join(", ")}. הכול נכון?`, state: { ...EMPTY, asked: {}, skipped: [], facts: {}, expecting: [], confirmingProfile: true } };
   }
 
@@ -247,7 +453,7 @@ export class AgentOrchestrator {
     }
     if (CONFIRM_NO.test(t)) return { text: "מה לשנות? אפשר לכתוב, למשל: 40% או כיתה רגילה.", state };
 
-    let extracted: { facts: Record<string, unknown>; skipped: string[] } = { facts: {}, skipped: [] };
+    let extracted: { facts: Record<string, unknown>; skipped: string[]; childName?: string } = { facts: {}, skipped: [] };
     try {
       extracted = await this.interviewer.extract({ userText: t, expecting: /%/.test(t) ? ["disability_percent"] : [], facts: state.facts });
     } catch (e) {
@@ -264,16 +470,21 @@ export class AgentOrchestrator {
   /** Что спросить дальше: решает код по критериям из базы знаний, а не агент. */
   private async pickNext(profile: FamilyProfile, state: InterviewState): Promise<string | null> {
     const keys = await this.knowledge.nextQuestions(profile.facts, profile.residence);
-    const open = (k: string) => ASKABLE.includes(k) && !DERIVED.has(k) && profile.facts[k] === undefined && !state.skipped.includes(k) && (state.asked[k] ?? 0) < 2;
+    const open = (k: string) => ASKABLE.includes(k) && !DERIVED.has(k) && profile.facts[k] === undefined && state.facts[k] === undefined && !state.skipped.includes(k) && (state.asked[k] ?? 0) < 2;
     const byKb = keys.find(open);
     if (byKb) return byKb;
     // у льгот в базе ещё нет критериев: задаём базовые вопросы, чтобы эксперту было от чего искать
-    if (keys.length === 0 && !(await this.knowledge.hasCriteria())) return CORE_FACTS.find(open) ?? null;
+    if (keys.length === 0 && !(await this.knowledge.hasCriteria())) {
+      const core = CORE_FACTS.find(open);
+      if (core) return core;
+    }
+    const pct = profile.facts.disability_percent;
+    if (typeof pct === "number" && pct > 0 && open(ALLOWANCE_FACT)) return ALLOWANCE_FACT;
     return null;
   }
 
   // ---------- права ----------
-  private async rights(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, lead = "", question = ctx.userText): Promise<ReplyResult> {
+  private async rights(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, lead = "", question = ctx.userText, afterInterview = false): Promise<ReplyResult> {
     const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts }, residence: this.residenceOf({ ...profile.facts, ...state.facts }) };
     let res;
     try {
@@ -284,13 +495,17 @@ export class AgentOrchestrator {
     }
     // о ребёнке ещё ничего не известно: «в базе нет льгот» было бы неправдой, сначала узнаём главное
     const knowsNothing = !CORE_FACTS.some((k) => merged.facts[k] !== undefined);
-    if (!lead && knowsNothing && res.output?.origin === "deterministic" && (res.status === "no_data" || res.status === "needs_info")) {
+    if (!lead && !afterInterview && knowsNothing && res.output?.origin === "deterministic" && (res.status === "no_data" || res.status === "needs_info")) {
       return this.sideTalk(ctx, state, profile, "clarify");
     }
     const date = res.output?.checkedAt ?? new Date().toISOString().slice(0, 10);
     const noLocal = merged.residence?.startsWith("other:") ? "\n\nלעיר שלכם עדיין אין הטבות מקומיות במאגר, ולכן למעלה רק הטבות ארציות." : "";
-    const text = res.status === "fail_closed" ? res.text : lead + res.text + noLocal + FOOTER(date);
-    return { text, state: { ...state, step: "rights" }, actions: [{ type: "open_rights" }] };
+    const spoken = res.status === "fail_closed" ? res.text : await this.speak(ctx, merged, res);
+    const cited = res.status === "fail_closed" ? spoken : citeAnswer({ text: spoken, lang: detectLang(ctx.userText, ctx.history), sourceUrls: (res.output?.sources ?? []).map((source) => source.url), letterFigures: [] });
+    const text = res.status === "fail_closed" ? res.text : stripSlugs(lead + cited) + noLocal + FOOTER(date);
+    const rightsState = { ...state, step: "rights" as const };
+    this.syncSlots(rightsState, merged.facts);
+    return { text, state: rightsState, actions: [{ type: "open_rights" }] };
   }
 
   // ---------- профиль ----------
@@ -315,6 +530,48 @@ export class AgentOrchestrator {
     }
     Object.assign(facts, state.facts);
     return { facts, residence: this.residenceOf(facts), childId };
+  }
+
+  private syncSlots(state: InterviewState, facts: Record<string, unknown>) {
+    state.slots = {
+      ...(state.childName ? { child_name: state.childName } : {}),
+      ...(typeof facts.child_age_years === "number" ? { child_age: facts.child_age_years } : {}),
+      ...(typeof facts.residence === "string" ? { city: facts.residence } : {}),
+      ...(typeof facts.disability_percent === "number" ? { disability_percent: facts.disability_percent } : {}),
+      ...(typeof facts.diagnosis === "string" ? { diagnosis: facts.diagnosis } : {}),
+    };
+  }
+
+  private askFacts(state: InterviewState): Record<string, unknown> {
+    return { ...state.facts, ...(state.childName ? { child_name: state.childName } : {}) };
+  }
+
+  private async askQuestion(fact: string, state: InterviewState, lastUserText?: string): Promise<string> {
+    const city = typeof state.facts.residence === "string" ? cityHe(state.facts.residence) : undefined;
+    const question = await this.interviewer.ask({ fact, facts: this.askFacts(state), lastUserText, childName: state.childName, city });
+    if (city && fact !== "residence" && question.includes(city)) return this.interviewer.ask({ fact, facts: this.askFacts(state), childName: state.childName });
+    if (state.childName && city && question.includes(city) && !question.includes(state.childName)) {
+      return fact === "diagnosis" ? `איזו אבחנה אצל ${state.childName}?` : question.replaceAll(city, state.childName);
+    }
+    return question;
+  }
+
+  /** Поля уже прочитанного документа считаются известными для вопросов, даже пока родитель их не подтвердил. В профиль они не пишутся. */
+  private async factsFromDocument(childId: string | null): Promise<Record<string, unknown>> {
+    const doc = await this.latestDocument(childId);
+    if (!doc) return {};
+    const raw: Record<string, unknown> = {};
+    for (const field of doc.fields) {
+      if (field.fieldKey === "disability_percent") raw.disability_percent = Number(field.value);
+      if (field.fieldKey === "diagnosis") raw.diagnosis = field.value;
+    }
+    return sanitizeFacts(raw);
+  }
+
+  private async childNickname(childId: string | null): Promise<string | null> {
+    if (!childId) return null;
+    const child = await this.db.child.findUnique({ where: { id: childId }, select: { nickname: true } });
+    return child?.nickname ?? null;
   }
 
   private async saveChildFacts(childId: string, facts: Record<string, unknown>) {
