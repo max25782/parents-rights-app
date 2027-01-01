@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { diagnosisCodes } from "../../knowledge/fact-catalog";
 import { LLM, type LlmPort } from "../../llm/llm.port";
 import type { ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
 import { DeterministicRightsExpert } from "../defaults/deterministic-expert";
@@ -12,7 +13,9 @@ export function profileQuestion(p: FamilyProfile): string {
   const f = p.facts;
   const parts: string[] = [];
   if (f.child_age_years !== undefined) parts.push(`ребёнку ${f.child_age_years} лет`);
-  if (f.diagnosis) parts.push(`диагноз: ${String(f.diagnosis)}`);
+  const diagnoses = diagnosisCodes(f);
+  if (diagnoses.length === 1) parts.push(`диагноз: ${diagnoses[0]}`);
+  else if (diagnoses.length > 1) parts.push(`диагнозы: ${diagnoses.join(", ")}`);
   if (f.disability_percent !== undefined) parts.push(`инвалидность ${f.disability_percent}%`);
   if (p.residence) parts.push(`город: ${p.residence}`);
   return `Какие пособия, льготы и права могут быть у семьи (${parts.join(", ") || "ребёнок с особыми потребностями"})?`;

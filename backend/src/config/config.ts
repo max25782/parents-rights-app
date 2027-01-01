@@ -12,7 +12,8 @@ const schema = z.object({
   RDS_DATABASE_URL: z.string().min(1),
   KB_DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default("redis://localhost:6379"),
-  SUPABASE_URL: z.string().url(),
+  /// Оставлено только для старых JWT. База знаний сейчас в Neon, локальный вход не требует Supabase.
+  SUPABASE_URL: z.string().url().optional(),
   SUPABASE_JWT_SECRET: z.string().optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional(),
   /// локальный обход входа: только вместе с DEV_OWNER_ID. На проде оставлять false.

@@ -264,8 +264,8 @@ export function ChatView() {
     const childId = child.childId;
     if (child.phase !== "ready" || !childId) return;
     let cancelled = false;
-    setDocuments([]);
     async function open(idForChild: string) {
+      setDocuments([]);
       try {
         const stored = readConversationId(idForChild);
         let id = requestedId ?? (await openConversation(idForChild, createConversation));

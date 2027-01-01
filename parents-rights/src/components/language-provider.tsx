@@ -38,12 +38,17 @@ export function LanguageProvider({ initialLang, children }: { initialLang: Lang;
   }, [lang]);
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(LANG_STORAGE);
-      if (isLang(stored)) setLang(stored);
-    } catch {
-      // cookie уже задал язык
-    }
+    const sync = () => {
+      try {
+        const stored = localStorage.getItem(LANG_STORAGE);
+        if (isLang(stored)) setLang(stored);
+      } catch {
+        // cookie уже задал язык
+      }
+    };
+    window.addEventListener("storage", sync);
+    queueMicrotask(sync);
+    return () => window.removeEventListener("storage", sync);
   }, []);
 
   const value: LanguageValue = { lang, t: DICT[lang], setLang };

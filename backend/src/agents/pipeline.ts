@@ -1,5 +1,6 @@
 import type { CheckerAgent, CheckVerdict, ExpertOutput, FamilyProfile, RightsExpertAgent } from "./contracts";
 import { AgentNotConnectedError } from "./contracts";
+import { dropRejectedClaims, withVerifiedClaims } from "./verified-answer";
 
 export const FAIL_CLOSED_RU =
   "אני לא יכול לאשר את התשובה לפי חומרי המאגר. כדי לא להטעות, עדיף לבדוק בביטוח הלאומי או בעירייה.";
@@ -56,7 +57,18 @@ export async function answerChecked(
     if (!v) return failed(out, true);
     verdicts.push(v);
   }
-  if (v.verdict === "reject") return failed(out, revised);
+  const claims = dropRejectedClaims(out.claims ?? [], v.problems);
+  if (!claims.length) return failed(out, revised);
+  if (claims.length !== (out.claims ?? []).length) {
+    out = withVerifiedClaims(out, claims);
+    v = await check(out);
+    if (!v) return failed(out, revised);
+    verdicts.push(v);
+    if (v.verdict === "reject") return failed(out, revised);
+  } else if (v.verdict === "reject") {
+    return failed(out, revised);
+  }
+  out = withVerifiedClaims(out, claims);
   const caveat = v.verdict === "needs_caveat" && v.caveatRu ? `\n\n⚠️ ${v.caveatRu}` : "";
   return { text: out.answerRu + caveat, status: out.status, output: out, verdicts, revised };
 }

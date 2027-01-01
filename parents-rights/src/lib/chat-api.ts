@@ -385,15 +385,45 @@ export async function createChild(input: { nickname: string; birthDate: string }
   return res.json() as Promise<ChildSummary>;
 }
 
-/** Стирает сохранённые ответы о ребёнке. Имя, дата рождения и документы остаются. */
-export async function clearChildFacts(id: string): Promise<ChildSummary> {
-  const res = await fetch(apiUrl(`/children/${id}`), {
-    method: "PATCH",
+/** Стирает данные ребёнка, кроме имени и даты рождения. */
+export async function forgetChild(id: string): Promise<ChildSummary> {
+  const res = await fetch(apiUrl(`/children/${id}/memory`), {
+    method: "DELETE",
     headers: headers(),
-    body: JSON.stringify({ clearFacts: true }),
   });
   if (!res.ok) throw await fail(res);
   return res.json() as Promise<ChildSummary>;
+}
+
+export async function updateChild(
+  id: string,
+  input: { nickname?: string; birthDate?: string; facts?: Record<string, unknown>; replaceFacts?: boolean },
+): Promise<ChildSummary> {
+  const res = await fetch(apiUrl(`/children/${id}`), {
+    method: "PATCH",
+    headers: headers(),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await fail(res);
+  return res.json() as Promise<ChildSummary>;
+}
+
+export async function addDiagnosis(id: string, code: string): Promise<ChildDiagnosis> {
+  const res = await fetch(apiUrl(`/children/${id}/diagnoses`), {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ code }),
+  });
+  if (!res.ok) throw await fail(res);
+  return res.json() as Promise<ChildDiagnosis>;
+}
+
+export async function removeDiagnosis(id: string, diagnosisId: string): Promise<void> {
+  const res = await fetch(apiUrl(`/children/${id}/diagnoses/${diagnosisId}`), {
+    method: "DELETE",
+    headers: headers(),
+  });
+  if (!res.ok) throw await fail(res);
 }
 
 export interface Overview {

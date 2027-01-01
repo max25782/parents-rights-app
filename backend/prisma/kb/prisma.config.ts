@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { defineConfig } from "prisma/config";
 
-// База знаний (Supabase). Пути считаются от папки этого файла.
+// База знаний (Neon). Пути считаются от папки этого файла.
 export default defineConfig({
   schema: "schema.prisma",
   migrations: { path: "migrations" },

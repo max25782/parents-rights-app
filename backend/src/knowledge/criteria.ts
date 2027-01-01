@@ -3,6 +3,8 @@
  * true / false / UNKNOWN. Нет факта о семье = UNKNOWN, а не «не положено».
  * Модель сюда не вмешивается: решает только этот код.
  */
+import { diagnosisCodes } from "./fact-catalog";
+
 export const UNKNOWN = Symbol("unknown");
 export type Tri = boolean | typeof UNKNOWN;
 export type Facts = Record<string, unknown>;
@@ -18,6 +20,10 @@ function value(node: unknown, facts: Facts): Value {
   const [op, arg] = Object.entries(node)[0] ?? [];
   if (op === "var") {
     const key = String(arg);
+    if (key === "diagnosis") {
+      const codes = diagnosisCodes(facts);
+      return codes.length ? codes : UNKNOWN;
+    }
     return facts[key] === undefined || facts[key] === null ? UNKNOWN : facts[key];
   }
   return evalNode(node, facts);
@@ -59,6 +65,12 @@ export function evalNode(node: unknown, facts: Facts): Tri {
     case ">=": {
       const [a, b] = args.map((x) => value(x, facts));
       if (hasUnknown([a, b])) return UNKNOWN;
+      if ((op === "==" || op === "!=") && (Array.isArray(a) || Array.isArray(b))) {
+        const list = (Array.isArray(a) ? a : b) as unknown[];
+        const other = Array.isArray(a) ? b : a;
+        const hit = list.some((item) => item === other);
+        return op === "==" ? hit : !hit;
+      }
       switch (op) {
         case "==": return a === b;
         case "!=": return a !== b;
@@ -71,6 +83,9 @@ export function evalNode(node: unknown, facts: Facts): Tri {
     case "in": {
       const [needle, haystack] = args.map((x) => value(x, facts));
       if (hasUnknown([needle, haystack])) return UNKNOWN;
+      if (Array.isArray(needle)) {
+        return needle.some((item) => (Array.isArray(haystack) ? haystack.includes(item) : String(haystack).includes(String(item))));
+      }
       return Array.isArray(haystack) ? haystack.includes(needle) : String(haystack).includes(String(needle));
     }
     default:
@@ -113,7 +128,12 @@ export function verdictOfVersion(criteria: unknown, data: unknown, facts: Facts)
     }
   }
   if (results.every((r) => r === false)) return { verdict: "unlikely", missing: [] };
-  return { verdict: "unknown", missing: [...vars].filter((k) => facts[k] === undefined || facts[k] === null) };
+  return { verdict: "unknown", missing: [...vars].filter((k) => factMissing(k, facts)) };
+}
+
+function factMissing(key: string, facts: Facts): boolean {
+  if (key === "diagnosis") return diagnosisCodes(facts).length === 0;
+  return facts[key] === undefined || facts[key] === null;
 }
 
 export type Verdict = "likely" | "unlikely" | "unknown";
@@ -122,6 +142,6 @@ export type Verdict = "likely" | "unlikely" | "unknown";
 export function verdictOf(criteria: unknown, facts: Facts): { verdict: Verdict; missing: string[] } {
   if (!isNode(criteria) || Object.keys(criteria).length === 0) return { verdict: "unknown", missing: [] };
   const r = evalNode(criteria, facts);
-  const missing = [...varsIn(criteria)].filter((k) => facts[k] === undefined || facts[k] === null);
+  const missing = [...varsIn(criteria)].filter((k) => factMissing(k, facts));
   return { verdict: r === UNKNOWN ? "unknown" : r ? "likely" : "unlikely", missing };
 }

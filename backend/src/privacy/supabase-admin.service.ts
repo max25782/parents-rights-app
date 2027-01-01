@@ -15,14 +15,20 @@ export class SupabaseAdminService {
   constructor(@Inject(APP_CONFIG) private readonly cfg: AppConfig) {}
 
   get configured() {
-    return Boolean(this.cfg.SUPABASE_SERVICE_ROLE_KEY);
+    return Boolean(this.cfg.SUPABASE_URL && this.cfg.SUPABASE_SERVICE_ROLE_KEY);
+  }
+
+  private adminUrl(userId: string): string {
+    const base = this.cfg.SUPABASE_URL?.replace(/\/$/, "");
+    if (!base) throw new Error("SUPABASE_URL не задан");
+    return `${base}/auth/v1/admin/users/${userId}`;
   }
 
   /** Адрес для писем берём из Supabase Auth по id: в нашей базе адресов родителей нет. */
   async getEmail(userId: string): Promise<string | null> {
     const key = this.cfg.SUPABASE_SERVICE_ROLE_KEY;
-    if (!key) return null;
-    const res = await fetch(`${this.cfg.SUPABASE_URL.replace(/\/$/, "")}/auth/v1/admin/users/${userId}`, { headers: adminHeaders(key) });
+    if (!key || !this.cfg.SUPABASE_URL) return null;
+    const res = await fetch(this.adminUrl(userId), { headers: adminHeaders(key) });
     if (!res.ok) return null;
     const body = (await res.json()) as { email?: string };
     return body.email ?? null;
@@ -31,7 +37,7 @@ export class SupabaseAdminService {
   async deleteUser(userId: string): Promise<void> {
     const key = this.cfg.SUPABASE_SERVICE_ROLE_KEY;
     if (!key) throw new Error("SUPABASE_SERVICE_ROLE_KEY не задан");
-    const res = await fetch(`${this.cfg.SUPABASE_URL.replace(/\/$/, "")}/auth/v1/admin/users/${userId}`, {
+    const res = await fetch(this.adminUrl(userId), {
       method: "DELETE",
       headers: adminHeaders(key),
     });

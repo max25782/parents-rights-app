@@ -1,4 +1,4 @@
-import { FACTS } from "../../knowledge/fact-catalog";
+import { FACTS, withDiagnoses } from "../../knowledge/fact-catalog";
 
 const CITIES: [RegExp, string][] = [
   [/хайф|חיפה|haifa/i, "haifa"],
@@ -43,7 +43,8 @@ export function extractFactsRules(text: string, expecting: string[]): { facts: R
     facts.child_age_years = Math.floor(Number(months[1]) / 12);
   }
 
-  for (const [re, code] of DIAGNOSES) if (re.test(t)) (facts.diagnosis = code);
+  const diagnoses = DIAGNOSES.filter(([re]) => re.test(t)).map(([, code]) => code);
+  if (diagnoses.length) Object.assign(facts, withDiagnoses(facts, diagnoses));
   for (const [re, code] of CITIES) if (re.test(t)) facts.residence = code;
   const specialEducation = readSpecialEducation(t);
   if (specialEducation !== undefined) facts.studies_in_special_education = specialEducation;

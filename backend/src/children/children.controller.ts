@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
 import { z } from "zod";
-import { CurrentUser } from "../auth/auth.decorators";
+import { CurrentUser, RequireStrongAuth } from "../auth/auth.decorators";
 import type { AuthUser } from "../auth/auth.types";
 import { parse } from "../common/zod";
 import { ChildrenService } from "./children.service";
@@ -13,7 +13,7 @@ const BirthDate = z
 const Nickname = z.string().trim().min(1).max(40);
 const Facts = z.record(z.string(), z.unknown());
 const CreateBody = z.object({ nickname: Nickname, birthDate: BirthDate, facts: Facts.optional() });
-const UpdateBody = z.object({ nickname: Nickname.optional(), birthDate: BirthDate.optional(), facts: Facts.optional(), clearFacts: z.boolean().optional() });
+const UpdateBody = z.object({ nickname: Nickname.optional(), birthDate: BirthDate.optional(), facts: Facts.optional(), clearFacts: z.boolean().optional(), replaceFacts: z.boolean().optional() });
 const DiagnosisBody = z.object({ code: z.string().regex(/^[a-z][a-z_]{1,39}$/, "латиница и _, например adhd"), name: z.string().trim().max(80).optional() });
 
 @Controller("children")
@@ -35,6 +35,11 @@ export class ChildrenController {
   @Patch(":id")
   update(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.children.update(u.id, id, parse(UpdateBody, body));
+  }
+  @Delete(":id/memory")
+  @RequireStrongAuth()
+  forget(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.children.forget(u.id, id);
   }
   @Delete(":id")
   @HttpCode(204)
