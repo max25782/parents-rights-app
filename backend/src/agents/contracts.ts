@@ -56,6 +56,8 @@ export const ReadField = z.object({
 export const ReadResult = z.object({
   kind: z.enum(["medical", "refusal", "other"]),
   fields: z.array(ReadField).max(60),
+  /** распознанный текст документа: проверка полей сверяет значения с ним */
+  text: z.string().max(200_000).optional(),
 });
 export type ReadResult = z.infer<typeof ReadResult>;
 export interface DocumentReaderAgent {

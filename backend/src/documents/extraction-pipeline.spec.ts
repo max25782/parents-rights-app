@@ -180,4 +180,14 @@ describe("verification and cleanup contracts", () => {
     const profile = aggregateChildDocuments(child, [doc("doc", child, [{ fieldKey: "disability_percent", value: fields[0].value }])]);
     expect(profile.facts.disability_percent).toBeUndefined();
   });
+
+  it("сверяет дату с распознанным текстом документа", () => {
+    const withoutText = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc");
+    expect(withoutText[0]).toMatchObject({ value: "01/09/2026", ocrMatch: true });
+    const withText = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc", "מסמך רפואי בלי תאריך");
+    expect(withText[0].value).toBe("01/09/2026");
+    expect(withText[0].ocrMatch).toBe(false);
+    const matched = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc", "החלטה מ-01/09/2026");
+    expect(matched[0].ocrMatch).toBe(true);
+  });
 });

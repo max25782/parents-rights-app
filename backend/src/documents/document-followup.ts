@@ -1,4 +1,5 @@
 import type { BenefitAssessment } from "../knowledge/knowledge.service";
+import { citeAnswer, letterFigures } from "../agents/cite-answer";
 import { parseDocumentDate } from "../agents/defaults/document-date";
 
 export type FollowupLang = "he" | "ru";
@@ -67,7 +68,11 @@ export function composeFollowup(input: FollowupInput): string {
     );
   }
   lines.push(he ? "יש עוד מסמכים?" : "Есть ещё документы?");
-  return lines.join("\n");
+  const figures = letterFigures(input.documents.flatMap((doc) => doc.fields));
+  const sourceUrls = input.benefits.flatMap((benefit) => benefit.sources.map((source) => source.url));
+  return lines
+    .map((line) => (line.trim() ? citeAnswer({ text: line, lang: input.lang, sourceUrls, letterFigures: figures }) : line))
+    .join("\n");
 }
 
 function describeDocument(doc: FollowupDocument, childName: string, he: boolean): { line: string; unclear: boolean } {
@@ -115,7 +120,7 @@ function letterFacts(documents: FollowupDocument[], he: boolean): string[] {
   const said = he ? "לפי המכתב שלכם" : "по вашему письму";
   for (const doc of documents) {
     const text = doc.fields.map((field) => `${field.value} ${field.quote ?? ""}`).join(" ");
-    const amounts = [...text.matchAll(/(\d[\d,]*)\s*₪/g)].map((match) => match[1]);
+    const amounts = [...new Set([...text.matchAll(/(\d[\d,]*)\s*₪/g)].map((match) => match[1]))];
     for (const amount of amounts) lines.push(`${said}: ${amount} ₪.`);
     const period = periodOf(text);
     if (period) {
