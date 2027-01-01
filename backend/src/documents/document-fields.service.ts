@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { FACTS, sanitizeFacts } from "../knowledge/fact-catalog";
+import { isUsableFactValue } from "./extraction-validation";
 import { AuditService } from "../privacy/audit.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 
@@ -38,6 +39,7 @@ export class DocumentFieldsService {
   async addManual(ownerId: string, documentId: string, input: { fieldKey: string; value: string }) {
     const doc = await this.mine(ownerId, documentId);
     if (!(MANUAL_KEYS as readonly string[]).includes(input.fieldKey)) throw new BadRequestException({ code: "UNKNOWN_FIELD" });
+    if (!isUsableFactValue(input.fieldKey, input.value)) throw new BadRequestException({ code: "INVALID_FIELD" });
     const f = await this.db.extractedField.create({ data: { documentId, fieldKey: input.fieldKey, value: input.value, parentConfirmed: true } });
     await this.applyConfirmed(doc, [f]);
     await this.finishIfAllConfirmed(documentId);
@@ -85,6 +87,7 @@ export class DocumentFieldsService {
     if (!child) return;
     const facts: Record<string, unknown> = {};
     for (const f of fields) {
+      if (!isUsableFactValue(f.fieldKey, f.value)) continue;
       if (f.fieldKey === "diagnosis") {
         const code = f.value.trim().toLowerCase().replace(/[\s-]+/g, "_");
         if (DIAG_CODE.test(code)) {

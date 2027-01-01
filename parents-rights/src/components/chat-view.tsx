@@ -315,6 +315,32 @@ export function ChatView() {
     }
   }, [documents, opened, child.childId]);
 
+  const reading = documents.some((document) => document.status === "UPLOADED" || document.status === "PROCESSING");
+  const waitingForFollowup = documents.length > 0 && !messages.some((message) => /יש עוד מסמכים|Есть ещё документы/.test(message.text));
+  useEffect(() => {
+    const childId = child.childId;
+    if ((!reading && !waitingForFollowup) || child.phase !== "ready" || !childId) return;
+    const timer = setInterval(() => {
+      void refresh().catch(() => undefined);
+      const id = conversationId.current;
+      if (!id) return;
+      void listMessages(id)
+        .then((rows) => {
+          const history = rows.flatMap((message) => {
+            const chat = toChat(message);
+            return chat ? [chat] : [];
+          });
+          setMessages((current) => {
+            const known = new Set(current.map((message) => message.id));
+            const added = history.filter((message) => !known.has(message.id));
+            return added.length ? [...current, ...added] : current;
+          });
+        })
+        .catch(() => undefined);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [reading, waitingForFollowup, child.phase, child.childId, refresh]);
+
   function applyIncoming(incoming: ChatMessage[]) {
     let reply: ChatMessage | null = null;
     for (const message of incoming) {
@@ -486,13 +512,23 @@ export function ChatView() {
                   {t.skip}
                 </button>
               )}
-              {!isTyping && message.actions?.some((action) => action.type === "upload_document") && (
+              {!isTyping && (message.actions?.some((action) => action.type === "upload_document") || /יש עוד מסמכים|Есть ещё документы/.test(message.text)) && (
                 <>
                   <Button type="button" onClick={() => fileInputRef.current?.click()}>
                     <Upload aria-hidden />
                     {t.uploadChip}
                   </Button>
-                  {!hasDocuments && (
+                  {/יש עוד מסמכים|Есть ещё документы/.test(message.text) ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={locked}
+                      onClick={() => void submit(t.noMoreDocs)}
+                    >
+                      {t.noMoreDocs}
+                    </Button>
+                  ) : !hasDocuments ? (
                     <Button
                       type="button"
                       variant="secondary"
@@ -502,7 +538,7 @@ export function ChatView() {
                     >
                       {t.noDocumentsChip}
                     </Button>
-                  )}
+                  ) : null}
                 </>
               )}
               {!isTyping && message.actions?.some((action) => action.type === "open_rights") && child.childId && (
