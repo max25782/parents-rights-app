@@ -56,6 +56,8 @@ export const ReadField = z.object({
 export const ReadResult = z.object({
   kind: z.enum(["medical", "refusal", "other"]),
   fields: z.array(ReadField).max(60),
+  /** распознанный текст документа: проверка полей сверяет значения с ним */
+  text: z.string().max(200_000).optional(),
 });
 export type ReadResult = z.infer<typeof ReadResult>;
 export interface DocumentReaderAgent {
@@ -78,7 +80,7 @@ export interface ExpertOutput {
   evidence: Evidence[];
   sources: { slug: string; url: string; quote?: string }[];
   /** утверждения, из которых собран ответ модели; пусто у ответа, собранного кодом */
-  claims?: { text: string; slug: string; quoteHe: string }[];
+  claims?: { id?: string; text: string; slug: string; quoteHe: string }[];
   /** deterministic = собран кодом из базы, проверяющий не нужен; llm = писала модель, без проверки родителю не показывается */
   origin: "deterministic" | "llm";
   /** когда проверены данные базы (для фразы «проверено: ...») */
@@ -102,6 +104,7 @@ export interface RightsExpertAgent {
 // ---------- проверяющий ----------
 export const CHECKER = Symbol("CHECKER");
 export interface CheckProblem {
+  claimId: string;
   claim: string;
   issue: string;
   explanation: string;
@@ -113,7 +116,7 @@ export interface CheckVerdict {
   caveatRu: string;
 }
 export interface CheckerAgent {
-  check(input: { answerRu: string; evidence: Evidence[]; question?: string; profile?: FamilyProfile }): Promise<CheckVerdict>;
+  check(input: { answerRu: string; evidence: Evidence[]; question?: string; profile?: FamilyProfile; claims?: { id: string; text: string; quoteHe: string }[] }): Promise<CheckVerdict>;
 }
 
 // ---------- адвокат (отказы и обжалования) ----------

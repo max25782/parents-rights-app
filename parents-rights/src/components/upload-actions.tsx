@@ -6,7 +6,7 @@ import { Camera, FileText, Upload, X } from "lucide-react";
 import { useT } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
 import { messageFor } from "@/i18n/errors";
-import { uploadDocument } from "@/lib/chat-api";
+import { closeDocumentBatch, uploadDocument } from "@/lib/chat-api";
 
 export function UploadActions({ childId, onUploaded }: { childId?: string; onUploaded?: () => void }) {
   const t = useT();
@@ -36,6 +36,7 @@ export function UploadActions({ childId, onUploaded }: { childId?: string; onUpl
     } catch (attachError) {
       setError(attachError);
     } finally {
+      await closeDocumentBatch(childId).catch(() => undefined);
       setPending(false);
     }
   }

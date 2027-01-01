@@ -1,4 +1,5 @@
 import type { BenefitAssessment } from "../knowledge/knowledge.service";
+import { citeAnswer, letterFigures } from "../agents/cite-answer";
 import { parseDocumentDate } from "../agents/defaults/document-date";
 
 export type FollowupLang = "he" | "ru";
@@ -32,7 +33,7 @@ export function documentSignature(doc: FollowupDocument): string {
     .map((field) => `${field.fieldKey}=${field.value}`)
     .sort()
     .join("|");
-  return `${doc.kind ?? ""}|${doc.failureCode ?? ""}|${fields}`;
+  return `${doc.id}|${doc.kind ?? ""}|${doc.failureCode ?? ""}|${fields}`;
 }
 
 export function batchKey(documents: FollowupDocument[]): string {
@@ -67,7 +68,11 @@ export function composeFollowup(input: FollowupInput): string {
     );
   }
   lines.push(he ? "יש עוד מסמכים?" : "Есть ещё документы?");
-  return lines.join("\n");
+  const figures = letterFigures(input.documents.flatMap((doc) => doc.fields));
+  const sourceUrls = input.benefits.flatMap((benefit) => benefit.sources.map((source) => source.url));
+  return lines
+    .map((line) => (line.trim() ? citeAnswer({ text: line, lang: input.lang, sourceUrls, letterFigures: figures }) : line))
+    .join("\n");
 }
 
 function describeDocument(doc: FollowupDocument, childName: string, he: boolean): { line: string; unclear: boolean } {
@@ -115,7 +120,7 @@ function letterFacts(documents: FollowupDocument[], he: boolean): string[] {
   const said = he ? "לפי המכתב שלכם" : "по вашему письму";
   for (const doc of documents) {
     const text = doc.fields.map((field) => `${field.value} ${field.quote ?? ""}`).join(" ");
-    const amounts = [...text.matchAll(/(\d[\d,]*)\s*₪/g)].map((match) => match[1]);
+    const amounts = [...new Set([...text.matchAll(/(\d[\d,]*)\s*₪/g)].map((match) => match[1]))];
     for (const amount of amounts) lines.push(`${said}: ${amount} ₪.`);
     const period = periodOf(text);
     if (period) {
@@ -142,7 +147,7 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
         : `В базе нет права с источником для этой ситуации. Проверьте у Битуах Леуми: ${BTL} и на Кол-Зхут: ${KOL}.`,
     ];
   }
-  const lines = [he ? "לפי המאגר, עשויות להתאים:" : "По базе знаний могут подходить:"];
+  const lines = likely.length ? [he ? "לפי המאגר, עשויות להתאים:" : "По базе знаний могут подходить:"] : [he ? "לפי המאגר:" : "По базе знаний:"];
   for (const benefit of likely) {
     const name = he ? benefit.nameHe : benefit.nameRu || benefit.nameHe;
     const source = benefit.sources[0]?.url;
@@ -159,7 +164,15 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
   }
   for (const benefit of unknown) {
     const name = he ? benefit.nameHe : benefit.nameRu || benefit.nameHe;
-    const source = benefit.sources[0]?.url ?? BTL;
+    const source = benefit.sources[0]?.url;
+    if (!source) {
+      lines.push(
+        he
+          ? `• ${name}: הסכום והמועד תלויים בפרט שעוד לא ידוע. בדקו בביטוח הלאומי.`
+          : `• ${name}: сумма и срок зависят от факта, которого ещё нет. Проверьте у Битуах Леуми.`,
+      );
+      continue;
+    }
     lines.push(
       he
         ? `• ${name}: הסכום והמועד תלויים בפרט שעוד לא ידוע. בדקו במקור: ${source}`
@@ -170,6 +183,7 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
 }
 
 function amountOf(benefit: BenefitAssessment): string | null {
+  if (!benefit.sources[0]?.url) return null;
   const amounts = benefit.data.amounts;
   if (!Array.isArray(amounts) || !amounts[0] || typeof amounts[0] !== "object") return null;
   const value = (amounts[0] as { value?: unknown }).value;

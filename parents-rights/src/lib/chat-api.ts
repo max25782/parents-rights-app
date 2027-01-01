@@ -1,5 +1,4 @@
 import { apiLang } from "@/i18n/lang";
-import { queueAnnounce } from "@/lib/announce-queue";
 import { ApiError, fail } from "@/lib/api-error";
 import { apiBase, authFetch } from "@/lib/auth-api";
 
@@ -128,7 +127,16 @@ export async function uploadDocument(file: File, childId: string): Promise<void>
     headers: JSON_HEADERS,
   });
   if (!confirmed.ok) throw await fail(confirmed);
-  queueAnnounce(ticket.documentId);
+}
+
+/** Клиент закончил цикл загрузки: бэкенд может отправить одно автосообщение на пачку. */
+export async function closeDocumentBatch(childId: string): Promise<void> {
+  const res = await authFetch(apiUrl("/documents/batch-close"), {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ childId }),
+  });
+  if (!res.ok) throw await fail(res);
 }
 
 export async function sendMessage(id: string, text: string): Promise<ApiMessage[]> {

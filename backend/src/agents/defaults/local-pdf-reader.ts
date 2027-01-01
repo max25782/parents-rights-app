@@ -25,13 +25,13 @@ export class LocalPdfReader implements DocumentReaderAgent {
     if (input.mime !== "application/pdf") return { kind: "other", fields: [] };
     if (!(await readerReady())) throw new AgentNotConnectedError("reader");
     const text = await recognize(input.bytes);
-    return fieldsFromText(text);
+    return { ...fieldsFromText(text), text };
   }
 }
 
 export function fieldsFromText(text: string): ReadResult {
   const clean = normalizeDocumentText(stripEmbeddedInstructions(text.replace(/\u000c/g, "\n")));
-  if (!clean) return { kind: "other", fields: [] };
+  if (!clean) return { kind: "other", fields: [], text: "" };
 
   const refused = /נדח|דחיית|סירוב|отказ/i.test(clean);
   const approved = /זכאות|מאושר|אושר|אישור/i.test(clean);
@@ -59,7 +59,7 @@ export function fieldsFromText(text: string): ReadResult {
     fields.push({ fieldKey: "decision_date", value: "unknown", quote: raw, ocrMatch: false });
   }
   if (explanation || quote) fields.push({ fieldKey: "benefit", value: explanation ?? "letter", quote, ocrMatch: false });
-  return { kind, fields };
+  return { kind, fields, text: clean };
 }
 
 /** Коротко на иврите, что это за бумага. Номер удостоверения сюда не копируем. */

@@ -1,3 +1,4 @@
+import { parseDocumentDate } from "./defaults/document-date";
 import { settlementBySlug } from "./defaults/settlements";
 
 export interface DocumentHeaderInput {
@@ -39,10 +40,14 @@ function typeRu(kind: string | null, benefit: string): string {
 }
 
 function periodOf(benefit: string, fields: { fieldKey: string; value: string }[]): string | null {
-  const range = benefit.match(/מ-?\s*(\d{2}\/\d{2}\/\d{4})\s*עד\s*(\d{2}\/\d{2}\/\d{4})/);
-  if (range) return `${range[1]}–${range[2]}`;
+  const range = benefit.match(/מ-?\s*(\d{1,2}[./]\d{1,2}[./]\d{2,4})\s*עד\s*(\d{1,2}[./]\d{1,2}[./]\d{2,4})/);
+  if (range) {
+    const from = parseDocumentDate(range[1]);
+    const to = parseDocumentDate(range[2]);
+    if (from && to) return `${from}–${to}`;
+  }
   const date = fields.find((field) => field.fieldKey === "decision_date")?.value;
-  return date ?? null;
+  return date ? parseDocumentDate(date) : null;
 }
 
 export function cityLabel(slug: string | undefined, lang: "he" | "ru"): string | null {

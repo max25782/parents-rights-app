@@ -36,6 +36,7 @@ export const CheckResult = z.object({
   issue: z.enum(ISSUES).describe("Главная проблема; none, если approve"),
   problems: arr(
     z.object({
+      claimId: z.string().describe("id утверждения из списка CLAIMS, например c1"),
       claim: z.string().describe("Проблемное утверждение из ответа"),
       issue: z.enum(ISSUES),
       explanation: z.string().describe("Что не так и что сказано в доказательствах, по-русски"),

@@ -37,6 +37,8 @@ export interface ChildDocumentProfile {
   decisions: AggregatedDecision[];
   conflicts: { fieldKey: string; values: string[]; sourceDocumentIds: string[] }[];
   facts: Record<string, unknown>;
+  /** Диагноз и процент из прочитанных документов: известны для вопросов, даже пока родитель их не подтвердил. */
+  questionFacts: Record<string, unknown>;
   unreadableDocumentIds: string[];
   missingCritical: string[];
 }
@@ -87,17 +89,24 @@ export function aggregateChildDocuments(childId: string, documents: ProfileDocum
     }
   }
 
-  const confirmedPercents = percents.filter((item) => item.confirmed);
-  const distinct = [...new Set(confirmedPercents.map((item) => item.value))];
-  const conflicts = distinct.length > 1
-    ? [{ fieldKey: "disability_percent", values: distinct.sort(), sourceDocumentIds: [...new Set(confirmedPercents.map((item) => item.documentId))].sort() }]
+  const usablePercents = [...new Set(percents.map((item) => item.value))];
+  const confirmedPercents = [...new Set(percents.filter((item) => item.confirmed).map((item) => item.value))];
+  const conflicts = usablePercents.length > 1
+    ? [{ fieldKey: "disability_percent", values: usablePercents.sort(), sourceDocumentIds: [...new Set(percents.map((item) => item.documentId))].sort() }]
     : [];
 
   const facts: Record<string, unknown> = {};
   const confirmedDiagnoses = [...diagnoses.values()].filter((item) => item.certainty === "confirmed").map((item) => item.code).sort();
   if (confirmedDiagnoses[0]) facts.diagnosis = confirmedDiagnoses[0];
   if (confirmedDiagnoses.length) facts.diagnoses = confirmedDiagnoses;
-  if (distinct.length === 1) facts.disability_percent = Number(distinct[0]);
+  if (confirmedPercents.length === 1 && usablePercents.length === 1) facts.disability_percent = Number(confirmedPercents[0]);
+
+  const questionFacts: Record<string, unknown> = {};
+  const usableDiagnoses = [...diagnoses.values()].filter((item) => item.certainty !== "excluded").map((item) => item.code).sort();
+  if (usableDiagnoses[0]) questionFacts.diagnosis = usableDiagnoses[0];
+  if (usableDiagnoses.length) questionFacts.diagnoses = usableDiagnoses;
+  if (usablePercents.length === 1) questionFacts.disability_percent = Number(usablePercents[0]);
+  if (conflicts.length) questionFacts.disability_percent_conflict = true;
 
   const missingCritical: string[] = [];
   if (!confirmedDiagnoses.length) missingCritical.push("diagnosis");
@@ -109,16 +118,45 @@ export function aggregateChildDocuments(childId: string, documents: ProfileDocum
     decisions: decisions.sort((a, b) => a.sourceDocumentId.localeCompare(b.sourceDocumentId)),
     conflicts,
     facts,
+    questionFacts,
     unreadableDocumentIds: unreadableDocumentIds.sort(),
     missingCritical,
   };
 }
 
+/** Одно правило для pickNext и loadProfile: usable-диагноз и usable-процент из прочитанного документа уже известны. */
+export function mergeQuestionFacts(profileFacts: Record<string, unknown>, questionFacts: Record<string, unknown>, stateFacts: Record<string, unknown> = {}): Record<string, unknown> {
+  const merged = { ...questionFacts, ...profileFacts, ...stateFacts };
+  if (questionFacts.diagnoses && !(Array.isArray(stateFacts.diagnoses) && stateFacts.diagnoses.length) && stateFacts.diagnosis === undefined) {
+    merged.diagnoses = [...new Set([...(Array.isArray(questionFacts.diagnoses) ? questionFacts.diagnoses : []), ...(Array.isArray(profileFacts.diagnoses) ? profileFacts.diagnoses : [])])];
+    if (merged.diagnosis === undefined) merged.diagnosis = (merged.diagnoses as string[])[0];
+  }
+  if (questionFacts.disability_percent_conflict === true && stateFacts.disability_percent === undefined) {
+    delete merged.disability_percent;
+    merged.disability_percent_conflict = true;
+  } else if (merged.disability_percent === undefined && questionFacts.disability_percent !== undefined) {
+    merged.disability_percent = questionFacts.disability_percent;
+  }
+  return merged;
+}
+
 export function interviewNeed(profile: ChildDocumentProfile, known: Record<string, unknown>): string | null {
-  if (profile.conflicts.some((conflict) => conflict.fieldKey === "disability_percent") && known.disability_percent === undefined) return "disability_percent_conflict";
-  if (known.diagnosis === undefined && !(Array.isArray(known.diagnoses) && known.diagnoses.length)) return "diagnosis";
-  if (known.disability_percent === undefined) return "disability_percent";
+  const merged = mergeQuestionFacts(known, profile.questionFacts, known);
+  if (profile.conflicts.some((conflict) => conflict.fieldKey === "disability_percent") && merged.disability_percent === undefined) return "disability_percent_conflict";
+  if (merged.diagnosis === undefined && !(Array.isArray(merged.diagnoses) && merged.diagnoses.length)) return "diagnosis";
+  if (merged.disability_percent === undefined) return "disability_percent";
   return null;
+}
+
+export function documentsStillReading(documents: { status: string }[]): boolean {
+  return documents.some((doc) => doc.status === "UPLOADED" || doc.status === "PROCESSING");
+}
+
+export function medicalDocumentMissingDiagnosis(documents: ProfileDocument[]): boolean {
+  const readable = documents.filter((doc) => doc.status === "NEEDS_REVIEW" || doc.status === "READY");
+  const hasDiagnosis = readable.some((doc) => doc.fields.some((field) => field.fieldKey === "diagnosis" && isUsableFactValue("diagnosis", field.value) && canonicalDiagnosis(field.value)));
+  if (hasDiagnosis) return false;
+  return readable.some((doc) => doc.kind === "medical" && !doc.fields.some((field) => field.fieldKey === "diagnosis" && isUsableFactValue("diagnosis", field.value)));
 }
 
 function diagnosisCertainty(field: ProfileField, doc: ProfileDocument): AggregatedDiagnosis["certainty"] {

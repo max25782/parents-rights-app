@@ -365,7 +365,7 @@ describe("Платформа агентов: интервью, права, по�
     let calls = 0;
     const bad = await answerChecked(
       { answer: async () => (calls++, mk("Плохой ответ.")) },
-      { check: async () => ({ verdict: "reject", issue: "wrong_number", problems: [{ claim: "c", issue: "wrong_number", explanation: "e" }], caveatRu: "" }) },
+      { check: async () => ({ verdict: "reject", issue: "wrong_number", problems: [{ claimId: "c1", claim: "c", issue: "wrong_number", explanation: "e" }], caveatRu: "" }) },
       { question: "q", profile },
     );
     expect(bad.text).toContain("לא יכול לאשר");
@@ -401,6 +401,7 @@ describe("Платформа агентов: интервью, права, по�
     const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
     storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-test"));
     await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
+    await http().post("/api/documents/batch-close").set(auth(t1mfa)).send({ childId }).expect(200);
     return doc.id;
   };
 
@@ -429,7 +430,7 @@ describe("Платформа агентов: интервью, права, по�
     await http().post(`/api/documents/${docId}/fields`).set(auth(t1mfa)).send({ fieldKey: "disability_percent", value: "60" }).expect(201);
   });
 
-  t("три файла подряд дают одно автосообщение, повтор того же файла дубль не создаёт", async () => {
+  t("три файла подряд дают одно автосообщение, повторная загрузка того же содержимого даёт новое сообщение по новому файлу", async () => {
     const child = await makeChild();
     const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId: child.id }).expect(201)).body;
     const reads: ReadResult[] = [
@@ -445,6 +446,7 @@ describe("Платформа агентов: интервью, права, по�
       await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
       expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
     }
+    await http().post("/api/documents/batch-close").set(auth(t1mfa)).send({ childId: child.id }).expect(200);
     const followups = async () =>
       ((await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).set("Accept-Language", "he").expect(200)).body as { role: string; content: string }[]).filter(
         (message) => message.role === "ASSISTANT" && message.content.includes("יש עוד מסמכים?"),
@@ -464,8 +466,58 @@ describe("Платформа агентов: интервью, права, по�
     storage.simulateUpload(againDoc.s3Key, 2048, Buffer.from("%PDF-batch"));
     await http().post(`/api/documents/${againDoc.id}/confirm`).set(auth(t1mfa)).expect(200);
     expect(await waitFor(async () => (await db.document.findUnique({ where: { id: againDoc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    await http().post("/api/documents/batch-close").set(auth(t1mfa)).send({ childId: child.id }).expect(200);
+    expect(await waitFor(async () => (await followups()).length === 2, 8000)).toBe(true);
+  });
+
+  t("три файла при открытом чате дают ровно одно сообщение ассистента сверх приветствия", async () => {
+    const child = await makeChild();
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId: child.id }).expect(201)).body;
+    const before = ((await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).expect(200)).body as { role: string }[]).filter((message) => message.role === "ASSISTANT").length;
+    const reads: ReadResult[] = [
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "החלטת ביטוח לאומי", quote: "גמלת ילד נכה" }] },
+      { kind: "medical", fields: [{ fieldKey: "benefit", value: "מסמך רפואי", quote: "אבחנה" }] },
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "letter", quote: "מכתב מחלקת החינוך" }] },
+    ];
+    for (const read of reads) {
+      fakes.reader = async () => read;
+      const up = await http().post("/api/documents/upload-url").set(auth(t1mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-open-chat"));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
     await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(await followups()).toHaveLength(1);
+    const mid = ((await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).expect(200)).body as { role: string }[]).filter((message) => message.role === "ASSISTANT");
+    expect(mid).toHaveLength(before);
+    await http().post("/api/documents/batch-close").set(auth(t1mfa)).send({ childId: child.id }).expect(200);
+    expect(await waitFor(async () => {
+      const rows = ((await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).expect(200)).body as { role: string; content: string }[]).filter((message) => message.role === "ASSISTANT");
+      return rows.length === before + 1 && rows.some((message) => message.content.includes("יש עוד מסמכים?"));
+    }, 8000)).toBe(true);
+  });
+
+  t("два разных файла с одинаковыми полями оба попадают в автоответ", async () => {
+    const child = await makeChild();
+    const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "other", fields: [{ fieldKey: "benefit", value: "החלטת ביטוח לאומי", quote: "גמלת ילד נכה" }, { fieldKey: "disability_percent", value: "50" }] });
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const up = await http().post("/api/documents/upload-url").set(auth(t1mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from(`%PDF-same-${i}`));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t1mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+      ids.push(doc.id);
+    }
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(await db.document.count({ where: { childId: child.id } })).toBe(2);
+    await http().post("/api/documents/batch-close").set(auth(t1mfa)).send({ childId: child.id }).expect(200);
+    expect(await waitFor(async () => {
+      const rows = (await http().get(`/api/conversations/${conv.id}/messages`).set(auth(t1)).expect(200)).body as { role: string; content: string }[];
+      const follow = rows.filter((message) => message.role === "ASSISTANT" && message.content.includes("יש עוד מסמכים?"));
+      return follow.length === 1 && (follow[0].content.match(/החלטת ביטוח לאומי/g) ?? []).length === 2;
+    }, 8000)).toBe(true);
   });
 
   t("прочитанное попадает в профиль только после подтверждения родителем", async () => {
@@ -498,16 +550,13 @@ describe("Платформа агентов: интервью, права, по�
     expect(rows.find((f) => f.fieldKey === "disability_percent")?.parentConfirmed).toBe(true);
   });
 
-  t("анонс документа: бот сам объясняет загруженный документ и предлагает внести поля; повтор ничего не добавляет", async () => {
+  t("анонс документа отключён: пачечный автоответ пишет одно сообщение, повтор announce ничего не добавляет", async () => {
     const id = await uploadDoc({ kind: "medical", fields: [{ fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה." }, { fieldKey: "disability_percent", value: "58", quote: "58%" }] });
     expect(await waitFor(async () => (await db.document.findUnique({ where: { id } }))?.status === "NEEDS_REVIEW")).toBe(true);
     const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
     await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t2)).expect(404);
     const r = await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
-    expect(r.body).toHaveLength(1);
-    expect(r.body[0].role).toBe("ASSISTANT");
-    expect(r.body[0].content).toContain("גמלת ילד נכה");
-    expect(r.body[0].content).toContain("נכות 58%");
+    expect(r.body).toEqual([]);
     const again = await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
     expect(again.body).toEqual([]);
   });
@@ -554,11 +603,104 @@ describe("Платформа агентов: интервью, права, по�
     const id = await uploadDoc({ kind: "medical", fields: [{ fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה." }, { fieldKey: "diagnosis", value: "anxiety", quote: "F41.9 חרדה" }, { fieldKey: "disability_percent", value: "50", quote: "50%" }] });
     expect(await waitFor(async () => (await db.document.findUnique({ where: { id } }))?.status === "NEEDS_REVIEW")).toBe(true);
     const conv = (await http().post("/api/conversations").set(auth(t1)).send({ childId }).expect(201)).body;
-    await http().post(`/api/conversations/${conv.id}/documents/${id}/announce`).set(auth(t1mfa)).expect(201);
     const ask = await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t1)).send({ text: "מה אומר?" }).expect(201);
     const reply = ask.body[1].content as string;
     expect(reply).toContain("אבחנה: חרדה");
     expect(reply).not.toContain("איזו אבחנה");
+  });
+
+  t("два диагноза в одном документе оба попадают в Diagnosis после подтверждения", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "diagnosis", value: "ptsd" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-dx"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "מה אומר?" }).expect(201);
+    await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "כן" }).expect(201);
+    const codes = (await db.diagnosis.findMany({ where: { childId: child.id }, orderBy: { code: "asc" } })).map((row) => row.code);
+    expect(codes).toEqual(["adhd", "ptsd"]);
+    const stored = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect((stored.facts as { diagnoses?: string[] }).diagnoses).toEqual(expect.arrayContaining(["adhd", "ptsd"]));
+  });
+
+  t("документ прочитан, но не подтверждён: диагноз не спрашивают", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "disability_percent", value: "50" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-dx2"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).not.toMatch(/איזו אבחנה|אבחנה קיבלתם|какой диагноз/i);
+    expect(await db.diagnosis.count({ where: { childId: child.id } })).toBe(0);
+  });
+
+  t("письмо БЛ 50% затем письмо школы без процента: после אין עוד процент не спрашивают", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    const reads: ReadResult[] = [
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "החלטת ביטוח לאומי", quote: "גמלת ילד נכה" }, { fieldKey: "disability_percent", value: "50" }, { fieldKey: "diagnosis", value: "anxiety" }] },
+      { kind: "other", fields: [{ fieldKey: "benefit", value: "letter", quote: "מכתב מחלקת החינוך" }] },
+    ];
+    for (const read of reads) {
+      fakes.reader = async () => read;
+      const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-pct"));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).not.toMatch(/איזה אחוז נכות|какой процент/i);
+  });
+
+  t("40% и 70% до подтверждения дают конфликт процентов", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    for (const percent of ["40", "70"]) {
+      fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "disability_percent", value: percent }, { fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "benefit", value: "מסמך רפואי" }] });
+      const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+      const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+      storage.simulateUpload(doc.s3Key, 2048, Buffer.from(`%PDF-${percent}`));
+      await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+      expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    }
+    const percents = (await db.extractedField.findMany({ where: { document: { childId: child.id }, fieldKey: "disability_percent" } })).map((field) => field.value).sort();
+    expect(percents).toEqual(["40", "70"]);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/אחוזי נכות שונים|разн/);
+    const stored = await db.child.findUniqueOrThrow({ where: { id: child.id } });
+    expect((stored.facts as { disability_percent?: number }).disability_percent).toBeUndefined();
+  });
+
+  t("медицинский текст без словарного диагноза: диагноз не найден", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    fakes.reader = async () => ({ kind: "medical", fields: [{ fieldKey: "benefit", value: "מסמך רפואי", quote: "נבדק במרפאה" }] });
+    const up = await http().post("/api/documents/upload-url").set(auth(t4mfa)).send({ mime: "application/pdf", childId: child.id }).expect(201);
+    const doc = await db.document.findUniqueOrThrow({ where: { id: up.body.documentId } });
+    storage.simulateUpload(doc.s3Key, 2048, Buffer.from("%PDF-nodx"));
+    await http().post(`/api/documents/${doc.id}/confirm`).set(auth(t4mfa)).expect(200);
+    expect(await waitFor(async () => (await db.document.findUnique({ where: { id: doc.id } }))?.status === "NEEDS_REVIEW")).toBe(true);
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "документов больше нет" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/диагноз не найден/i);
+    expect(reply).not.toMatch(/Какой диагноз вам указали/);
+  });
+
+  t("אין עוד во время PROCESSING: документы ещё читаются", async () => {
+    const child = await makeChild(t4);
+    const conv = (await http().post("/api/conversations").set(auth(t4)).send({ childId: child.id }).expect(201)).body;
+    await db.document.create({
+      data: { ownerId: U4, childId: child.id, s3Key: `e2e/processing-${child.id}`, mime: "application/pdf", status: "PROCESSING" },
+    });
+    const reply = (await http().post(`/api/conversations/${conv.id}/messages`).set(auth(t4)).send({ text: "אין עוד" }).expect(201)).body[1].content as string;
+    expect(reply).toMatch(/עדיין נקראים|ещё читаются/);
+    expect(reply).not.toMatch(/איזו אבחנה|אבחנה קיבלתם/);
   });
 
   // ---------- обжалования ----------
@@ -599,7 +741,7 @@ describe("Платформа агентов: интервью, права, по�
 
     let calls = 0;
     fakes.advocate = async () => (calls++, out);
-    fakes.checker = async () => ({ verdict: "reject", issue: "unsupported", problems: [{ claim: "c", issue: "unsupported", explanation: "e" }], caveatRu: "" });
+    fakes.checker = async () => ({ verdict: "reject", issue: "unsupported", problems: [{ claimId: "c1", claim: "c", issue: "unsupported", explanation: "e" }], caveatRu: "" });
     await http().post(`/api/appeals/${appealId}/drafts`).set(auth(t1)).expect(422).expect((r) => expect(r.body.code).toBe("DRAFT_REJECTED"));
     expect(calls).toBe(2);
 

@@ -57,4 +57,55 @@ describe("автоответ после документов", () => {
       expect(line.includes("по вашему письму") || /https?:\/\//.test(line) || line.includes("Daniela")).toBe(true);
     }
   });
+
+  it("одинаковая сумма письма внутри документа пишется один раз", () => {
+    const text = composeFollowup({
+      lang: "ru",
+      childName: "Daniela",
+      documents: [
+        {
+          id: "1",
+          kind: "other",
+          status: "NEEDS_REVIEW",
+          failureCode: null,
+          fields: [{ fieldKey: "benefit", value: "החלטה של הביטוח הלאומי. קצבה 1,500 ₪. לתשלום 1,500 ₪." }],
+        },
+      ],
+      benefits: [],
+    });
+    expect(text.match(/1,500 ₪/g)).toHaveLength(1);
+  });
+
+  it("автоответ проходит citeAnswer: цифра из полей пачки остаётся, чужая без ссылки нет", () => {
+    const text = composeFollowup({
+      lang: "ru",
+      childName: "Daniela",
+      documents: [
+        {
+          id: "1",
+          kind: "medical",
+          status: "NEEDS_REVIEW",
+          failureCode: null,
+          fields: [{ fieldKey: "disability_percent", value: "50", quote: "50%" }, { fieldKey: "benefit", value: "מסמך רפואי" }],
+        },
+      ],
+      benefits: [
+        {
+          slug: "no-url",
+          nameHe: "קצבה",
+          nameRu: "Пособие без ссылки",
+          provider: "btl",
+          jurisdiction: "national",
+          version: 1,
+          verdict: "likely",
+          missingFacts: [],
+          data: { amounts: [{ value: "9999 ₪" }] },
+          sources: [],
+        },
+      ],
+    });
+    expect(text).toContain("50%");
+    expect(text).toContain("по вашему письму");
+    expect(text).not.toContain("9999");
+  });
 });

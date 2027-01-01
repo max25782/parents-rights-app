@@ -44,7 +44,8 @@ export class DocumentProcessor extends WorkerHost {
     try {
       const bytes = await this.storage.read(doc.s3Key);
       const read = await this.reader.read({ mime: doc.mime, bytes });
-      const result = { ...read, fields: validateExtractedFields(read.fields, documentId) };
+      const documentText = read.text?.trim() || read.fields.map((field) => field.quote ?? "").filter(Boolean).join("\n") || undefined;
+      const result = { ...read, fields: validateExtractedFields(read.fields, documentId, documentText) };
       // документ могли удалить, пока шло чтение
       const still = await this.db.document.findUnique({ where: { id: documentId }, select: { id: true } });
       if (!still) return;

@@ -3,7 +3,7 @@ import { parseDocumentDate } from "../agents/defaults/document-date";
 import { answerChecked } from "../agents/pipeline";
 import { verifyClaims } from "../agents/llm/llm-expert";
 import type { CheckerAgent, RightsExpertAgent } from "../agents/contracts";
-import { aggregateChildDocuments, interviewNeed } from "./child-document-profile";
+import { aggregateChildDocuments, documentsStillReading, interviewNeed, medicalDocumentMissingDiagnosis } from "./child-document-profile";
 import { assessField, validateExtractedFields } from "./extraction-validation";
 
 const child = "child-a";
@@ -116,6 +116,44 @@ describe("cross-document profile", () => {
     const profile = aggregateChildDocuments(child, [doc("a", child, [{ fieldKey: "diagnosis", value: "adhd" }, { fieldKey: "disability_percent", value: "50" }])]);
     expect(interviewNeed(profile, profile.facts)).toBeNull();
   });
+
+  it("does not ask diagnosis when the document is read but not confirmed", () => {
+    const profile = aggregateChildDocuments(child, [
+      doc("a", child, [{ fieldKey: "diagnosis", value: "adhd", parentConfirmed: false }, { fieldKey: "disability_percent", value: "50", parentConfirmed: false }]),
+    ]);
+    expect(profile.facts.diagnoses).toBeUndefined();
+    expect(interviewNeed(profile, {})).toBeNull();
+  });
+
+  it("keeps the BTL percent after a later school letter without a percent", () => {
+    const profile = aggregateChildDocuments(child, [
+      doc("btl", child, [{ fieldKey: "disability_percent", value: "50", parentConfirmed: false }, { fieldKey: "diagnosis", value: "anxiety", parentConfirmed: false }]),
+      doc("school", child, [{ fieldKey: "benefit", value: "letter", parentConfirmed: false }], { kind: "other" }),
+    ]);
+    expect(profile.questionFacts.disability_percent).toBe(50);
+    expect(interviewNeed(profile, {})).toBeNull();
+  });
+
+  it("treats 40% and 70% as a conflict before the parent confirms", () => {
+    const profile = aggregateChildDocuments(child, [
+      doc("a", child, [{ fieldKey: "disability_percent", value: "40", parentConfirmed: false }]),
+      doc("b", child, [{ fieldKey: "disability_percent", value: "70", parentConfirmed: false }]),
+    ]);
+    expect(profile.conflicts[0]?.values).toEqual(["40", "70"]);
+    expect(profile.facts.disability_percent).toBeUndefined();
+    expect(interviewNeed(profile, {})).toBe("disability_percent_conflict");
+  });
+
+  it("reports a medical document without a dictionary diagnosis", () => {
+    const documents = [doc("m", child, [{ fieldKey: "benefit", value: "מסמך רפואי", parentConfirmed: false }], { kind: "medical" })];
+    expect(medicalDocumentMissingDiagnosis(documents)).toBe(true);
+    expect(interviewNeed(aggregateChildDocuments(child, documents), {})).toBe("diagnosis");
+  });
+
+  it("treats UPLOADED and PROCESSING documents as still reading", () => {
+    expect(documentsStillReading([{ status: "PROCESSING" }])).toBe(true);
+    expect(documentsStillReading([{ status: "NEEDS_REVIEW" }])).toBe(false);
+  });
 });
 
 describe("verification and cleanup contracts", () => {
@@ -141,5 +179,15 @@ describe("verification and cleanup contracts", () => {
     expect(fields[0].value).toBe("unknown");
     const profile = aggregateChildDocuments(child, [doc("doc", child, [{ fieldKey: "disability_percent", value: fields[0].value }])]);
     expect(profile.facts.disability_percent).toBeUndefined();
+  });
+
+  it("сверяет дату с распознанным текстом документа", () => {
+    const withoutText = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc");
+    expect(withoutText[0]).toMatchObject({ value: "01/09/2026", ocrMatch: true });
+    const withText = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc", "מסמך רפואי בלי תאריך");
+    expect(withText[0].value).toBe("01/09/2026");
+    expect(withText[0].ocrMatch).toBe(false);
+    const matched = validateExtractedFields([{ fieldKey: "decision_date", value: "01/09/2026" }], "doc", "החלטה מ-01/09/2026");
+    expect(matched[0].ocrMatch).toBe(true);
   });
 });

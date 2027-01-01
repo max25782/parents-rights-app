@@ -19,6 +19,21 @@ describe("ответ по документу", () => {
     });
     expect(header).toBe("זה מכתב על גמלת ילד נכה על שם דניאלה, לתקופה 01/09/2026–31/08/2027.");
   });
+
+  it("periodOf пропускает только дату, которую принимает parseDocumentDate", () => {
+    const invalid = documentHeader({
+      lang: "he",
+      kind: "medical",
+      childName: "דניאלה",
+      fields: [
+        { fieldKey: "benefit", value: "זו החלטה של הביטוח הלאומי על גמלת ילד נכה. מ-02/90/2026 עד 31/08/2027 נקבעו 50%." },
+        { fieldKey: "decision_date", value: "02.90.03" },
+      ],
+    });
+    expect(invalid).not.toContain("02/90/2026");
+    expect(invalid).not.toContain("02.90.03");
+    expect(invalid).not.toContain("לתקופה");
+  });
 });
 
 describe("цифры только с источником", () => {

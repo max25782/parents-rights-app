@@ -1,12 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { FACTS, sanitizeFacts } from "../knowledge/fact-catalog";
-import { isUsableFactValue } from "./extraction-validation";
+import { diagnosisCodes, FACTS, mergeDiagnosisCodes, sanitizeFacts, withDiagnoses } from "../knowledge/fact-catalog";
+import { canonicalDiagnosis, isUsableFactValue } from "./extraction-validation";
 import { AuditService } from "../privacy/audit.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 
 /** Поля, которые родитель может ввести вручную, если документ не прочитался. */
 export const MANUAL_KEYS = ["diagnosis", "disability_percent", "decision", "decision_date", "appeal_deadline", "benefit"] as const;
-const DIAG_CODE = /^[a-z][a-z_]{1,39}$/;
 
 /**
  * Подтверждение прочитанного: ничего не попадает в профиль семьи, пока родитель не подтвердил поле.
@@ -86,19 +85,27 @@ export class DocumentFieldsService {
     const child = await this.db.child.findUnique({ where: { id: doc.childId }, select: { facts: true } });
     if (!child) return;
     const facts: Record<string, unknown> = {};
+    const confirmedCodes: string[] = [];
     for (const f of fields) {
       if (!isUsableFactValue(f.fieldKey, f.value)) continue;
       if (f.fieldKey === "diagnosis") {
-        const code = f.value.trim().toLowerCase().replace(/[\s-]+/g, "_");
-        if (DIAG_CODE.test(code)) {
-          const exists = await this.db.diagnosis.findFirst({ where: { childId: doc.childId, code } });
-          if (!exists) await this.db.diagnosis.create({ data: { childId: doc.childId, code, sourceDocumentId: doc.id, confirmedByParent: true } });
-        }
+        const code = canonicalDiagnosis(f.value);
+        if (!code) continue;
+        confirmedCodes.push(code);
+        const exists = await this.db.diagnosis.findFirst({ where: { childId: doc.childId, code } });
+        if (!exists) await this.db.diagnosis.create({ data: { childId: doc.childId, code, sourceDocumentId: doc.id, confirmedByParent: true } });
       } else if (FACTS[f.fieldKey]) {
         Object.assign(facts, sanitizeFacts({ [f.fieldKey]: FACTS[f.fieldKey].type === "int" ? Number(f.value) : f.value }));
       }
     }
-    if (Object.keys(facts).length) await this.db.child.update({ where: { id: doc.childId }, data: { facts: { ...(child.facts as object), ...facts } as object } });
+    const stored = await this.db.diagnosis.findMany({ where: { childId: doc.childId, confirmedByParent: true }, select: { code: true } });
+    const merged = withDiagnoses(
+      { ...(child.facts as Record<string, unknown>), ...facts },
+      mergeDiagnosisCodes(stored.map((row) => row.code), diagnosisCodes(child.facts as Record<string, unknown>), confirmedCodes),
+    );
+    if (Object.keys(facts).length || confirmedCodes.length) {
+      await this.db.child.update({ where: { id: doc.childId }, data: { facts: merged as object } });
+    }
   }
 
   private async mine(ownerId: string, id: string) {

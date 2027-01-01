@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ASKABLE, diagnosisCodes, mergeDiagnosisCodes, mergeDiagnoses, sanitizeFacts, withDiagnoses } from "../knowledge/fact-catalog";
+import { canonicalDiagnosis } from "../documents/extraction-validation";
 import { KnowledgeService } from "../knowledge/knowledge.service";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import {
@@ -18,12 +19,12 @@ import {
   type TalkerAgent,
   type TalkerInput,
 } from "./contracts";
-import { citeAnswer, letterFigures } from "./cite-answer";
+import { citeAnswer, letterFieldsOnly, letterFigures } from "./cite-answer";
 import { documentHeader } from "./document-header";
 import { settlementBySlug } from "./defaults/settlements";
 import { answerChecked, FAIL_CLOSED_RU, type CheckedAnswer } from "./pipeline";
 import { detectLang, stripSlugs } from "./text-utils";
-import { aggregateChildDocuments, interviewNeed } from "../documents/child-document-profile";
+import { aggregateChildDocuments, documentsStillReading, interviewNeed, medicalDocumentMissingDiagnosis, mergeQuestionFacts, type ProfileDocument } from "../documents/child-document-profile";
 
 export { stripSlugs };
 
@@ -65,6 +66,9 @@ export type InterviewState = {
   docOffered?: string[];
   /** имя только из фразы про ребёнка; город сюда не попадает */
   childName?: string;
+  /** пачка загрузок открыта с первого upload-url до закрытия клиентом или «אין עוד» */
+  docBatchOpen?: boolean;
+  docBatchAt?: number;
   /** отдельные поля диалога: имя, возраст, город, процент, диагноз */
   slots?: {
     child_name?: string;
@@ -76,6 +80,19 @@ export type InterviewState = {
 };
 
 const EMPTY: InterviewState = { step: "interview", facts: {}, expecting: [], asked: {}, skipped: [] };
+
+function cloneInterviewState(raw: Partial<InterviewState> | Record<string, unknown> | null | undefined): InterviewState {
+  const src = (raw ?? {}) as Partial<InterviewState>;
+  return {
+    ...EMPTY,
+    ...src,
+    facts: { ...(src.facts ?? {}) },
+    expecting: [...(src.expecting ?? [])],
+    asked: { ...(src.asked ?? {}) },
+    skipped: [...(src.skipped ?? [])],
+    docOffered: src.docOffered ? [...src.docOffered] : undefined,
+  };
+}
 
 /** Факты, которые считаются по документам и профилю ребёнка, а не спрашиваются. */
 const DERIVED = new Set(["child_age_months", "child_age_days"]);
@@ -91,7 +108,6 @@ const CONFIRM_YES = /^(?:כן|נכון|הכול נכון|הכל נכון|בסד�
 const DOC_QUESTION = /^(?:מה (?:אומר|כתוב|זה|זה אומר|המשמעות)|מה כתוב כאן|что (?:там|это|написано|здесь|в документе)|что (?:это )?значит|о чём (?:он|документ))[\s?!.]*$/iu;
 const DOC_ANALYSIS_QUESTION = "Объясни родителю, что решено в загруженном документе: на какой срок, какие суммы и даты, какой документ нужен для продления, какие сроки обжалования указаны в письме. Говори только то, что есть в документе. В конце одним предложением скажи, что ещё положено при таком решении.";
 const DOC_KEYS = ["disability_percent", "diagnosis"];
-const DIAG_CODE = /^[a-z][a-z_]{1,39}$/;
 const isRu = (t: string) => /[\u0400-\u04FF]/.test(t);
 const CONFIRM_NO = /^(?:לא|לא נכון|нет|неверно|не так|no)[.!\s]*$/iu;
 const DIAGNOSIS_HE: Record<string, string> = {
@@ -103,6 +119,7 @@ const DIAGNOSIS_HE: Record<string, string> = {
   cerebral_palsy: "שיתוק מוחין",
   down_syndrome: "תסמונת דאון",
   anxiety: "חרדה",
+  ptsd: "פוסט-טראומה",
 };
 const cityHe = (slug: string) => settlementBySlug(slug)?.he;
 
@@ -133,8 +150,7 @@ export class AgentOrchestrator {
   ) {}
 
   async reply(ctx: ReplyContext, emit: (e: AgentEvent) => void = () => {}): Promise<ReplyResult> {
-    const state: InterviewState = { ...EMPTY, ...(ctx.state as Partial<InterviewState>) };
-    state.facts = { ...state.facts };
+    const state = cloneInterviewState(ctx.state);
     const profile = await this.loadProfile(ctx.childId, state);
     this.syncSlots(state, profile.facts);
 
@@ -150,6 +166,19 @@ export class AgentOrchestrator {
 
     if (/^(אין עוד|אין לי מסמכים כרגע|документов больше нет|документов пока нет)[.!\s]*$/iu.test(ctx.userText.trim())) {
       state.confirmingProfile = false;
+      if (ctx.childId) {
+        state.docBatchOpen = false;
+        state.docBatchAt = Date.now();
+        await this.closeDocumentBatch(ctx.conversationId, ctx.childId);
+      }
+      const gate = await this.documentQuestionGate(ctx.childId, detectLang(ctx.userText, ctx.history) === "ru");
+      if (gate) {
+        if (gate.expectDiagnosis) {
+          state.expecting = ["diagnosis"];
+          state.asked.diagnosis = (state.asked.diagnosis ?? 0) + 1;
+        }
+        return { text: gate.text, state, actions: gate.expectDiagnosis ? [{ type: "upload_document" }] : undefined };
+      }
       const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts }, residence: this.residenceOf({ ...profile.facts, ...state.facts }) };
       const next = await this.pickNext(merged, state);
       if (!next) {
@@ -214,8 +243,7 @@ export class AgentOrchestrator {
             ? "Не уверен, что понял вопрос. Можно сформулировать короче?"
             : "לא בטוח שהבנתי את השאלה. אפשר לנסח אותה בקצרה?";
     }
-    const known = await this.factsFromDocument(ctx.childId);
-    const fact = state.expecting[0] ?? (await this.pickNext({ ...profile, facts: { ...known, ...profile.facts, ...state.facts } }, state));
+    const fact = state.expecting[0] ?? (await this.pickNext({ ...profile, facts: { ...profile.facts, ...state.facts } }, state));
     if (!fact) return { text: side, state };
     const next: InterviewState = { ...state, expecting: [fact], asked: { ...state.asked, [fact]: state.expecting[0] ? (state.asked[fact] ?? 0) : (state.asked[fact] ?? 0) + 1 } };
     let question: string;
@@ -261,14 +289,13 @@ export class AgentOrchestrator {
   /** Следующий вопрос по критериям базы или, когда спрашивать больше нечего, ответ про права. */
   private async nextStep(ctx: ReplyContext, state: InterviewState, profile: FamilyProfile, emit: (e: AgentEvent) => void, prefix: string): Promise<ReplyResult> {
     const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts }, residence: this.residenceOf({ ...profile.facts, ...state.facts }) };
-    const offer = await this.docOffer(ctx.childId, state, merged.facts, isRu(ctx.userText));
+    const offer = merged.facts.disability_percent_conflict === true ? null : await this.docOffer(ctx.childId, state, merged.facts, isRu(ctx.userText));
     if (offer) {
       const offered = { ...state, confirmingDoc: offer.confirming, docOffered: [...(state.docOffered ?? []), offer.confirming.documentId] };
       this.syncSlots(offered, merged.facts);
       return { text: prefix + offer.text, state: offered };
     }
-    const known = await this.factsFromDocument(ctx.childId);
-    const next = await this.pickNext({ ...merged, facts: { ...known, ...merged.facts } }, state);
+    const next = await this.pickNext(merged, state);
 
     if (!next) {
       emit({ type: "status", text: "Собираю, что положено по базе…" });
@@ -276,6 +303,17 @@ export class AgentOrchestrator {
       const rightsState: InterviewState = { ...state, ...(r.state as Partial<InterviewState>), step: "rights", expecting: [] };
       this.syncSlots(rightsState, merged.facts);
       return { ...r, state: rightsState };
+    }
+
+    if (next === "diagnosis") {
+      const gate = await this.documentQuestionGate(ctx.childId, isRu(ctx.userText) || detectLang(ctx.userText, ctx.history) === "ru");
+      if (gate) {
+        if (gate.expectDiagnosis) {
+          state.expecting = ["diagnosis"];
+          state.asked.diagnosis = (state.asked.diagnosis ?? 0) + 1;
+        }
+        return { text: prefix + gate.text, state, actions: gate.expectDiagnosis ? [{ type: "upload_document" }] : undefined };
+      }
     }
 
     state.asked[next] = (state.asked[next] ?? 0) + 1;
@@ -288,20 +326,15 @@ export class AgentOrchestrator {
     } catch {
       question = "ספרו בבקשה עוד על הילד.";
     }
-    this.syncSlots(state, { ...merged.facts, ...known });
+    this.syncSlots(state, merged.facts);
     return { text: prefix + question, state, actions: next === "diagnosis" ? [{ type: "upload_document" }] : undefined };
   }
 
   // ---------- рассказчик: единственный голос ----------
   /** Справка эксперта -> слова для родителя. Собранное кодом из базы (deterministic) уже готовый текст и идёт как есть. */
-  private async speak(ctx: ReplyContext, profile: FamilyProfile, res: CheckedAnswer): Promise<string> {
-    const out = res.output;
-    if (!out || out.origin === "deterministic") return res.text;
-    return this.say(
-      ctx,
-      { brief: res.text, status: out.status, facts: profile.facts, quotesHe: out.sources.map((s) => s.quote ?? "").filter(Boolean), missingInfo: out.missingInfo },
-      res.text,
-    );
+  private async speak(_ctx: ReplyContext, _profile: FamilyProfile, res: CheckedAnswer): Promise<string> {
+    // LLM-ответ уже собран из проверенных claims. Рассказчик его не переписывает.
+    return res.text;
   }
 
   /** Озвучка через рассказчика. Нет рассказчика: справка как есть. Рассказчик не прошёл проверку кодом: безопасная фраза, а не сырой текст. */
@@ -325,12 +358,20 @@ export class AgentOrchestrator {
   private async docOffer(childId: string | null, state: InterviewState, facts: Record<string, unknown>, ru: boolean, force = false) {
     const doc = await this.latestDocument(childId);
     if (!doc || (!force && state.docOffered?.includes(doc.id))) return null;
+    const stored = childId ? await this.db.child.findUnique({ where: { id: childId }, include: { diagnoses: { where: { confirmedByParent: true } } } }) : null;
+    const confirmedFacts = stored ? sanitizeFacts(stored.facts as Record<string, unknown>) : {};
+    const confirmedDiagnoses = stored ? mergeDiagnosisCodes(stored.diagnoses.map((row) => row.code), diagnosisCodes(confirmedFacts)) : [];
     const items: { id: string; part: string }[] = [];
     for (const f of doc.fields) {
       if (f.parentConfirmed || !DOC_KEYS.includes(f.fieldKey)) continue;
       const raw = f.fieldKey === "disability_percent" ? Number(f.value) : f.value;
       const clean = sanitizeFacts({ [f.fieldKey]: raw })[f.fieldKey];
-      if (clean === undefined || clean === facts[f.fieldKey]) continue;
+      if (clean === undefined) continue;
+      if (f.fieldKey === "disability_percent" && confirmedFacts.disability_percent === clean) continue;
+      if (f.fieldKey === "diagnosis") {
+        const code = canonicalDiagnosis(String(clean)) ?? String(clean);
+        if (confirmedDiagnoses.includes(code)) continue;
+      } else if (f.fieldKey !== "disability_percent" && clean === confirmedFacts[f.fieldKey]) continue;
       if (f.fieldKey === "disability_percent") items.push({ id: f.id, part: ru ? `инвалидность ${clean}%` : `נכות ${clean}%` });
       else {
         const label = DIAGNOSIS_HE[String(clean)] ?? String(clean);
@@ -354,37 +395,24 @@ export class AgentOrchestrator {
         const document = { kind: doc.kind, fields: doc.fields.map((f) => ({ fieldKey: f.fieldKey, value: f.value, quote: f.quote })) };
         const res = await answerChecked(this.expert, this.checker, { question: DOC_ANALYSIS_QUESTION, profile: merged, document });
         sourceUrls = (res.output?.sources ?? []).map((source) => source.url).filter(Boolean);
-        if (res.output?.origin === "llm" && (res.status === "answered" || res.status === "needs_info")) body = await this.speak(ctx, merged, res);
+        if (res.status === "fail_closed") body = letterFieldsOnly(doc.fields, lang);
+        else if (res.status === "answered" || res.status === "needs_info") body = res.text;
       } catch (e) {
         this.log.warn(`анализ документа экспертом не удался: ${(e as Error).message}`);
       }
     }
-    // эксперт недоступен или не подтвердил анализ: пояснение читателя, но всё равно через рассказчика
-    if (!body) {
-      const prose = doc.fields.find((f) => f.fieldKey === "benefit" && f.value !== "letter")?.value;
-      body = prose ? await this.say(ctx, { brief: prose, status: "answered", facts: merged.facts }, prose) : null;
-    }
+    // проверка не удалась: только поля письма, без свободного пересказа модели
+    if (!body) body = letterFieldsOnly(doc.fields, lang);
     if (!body) return null;
     const cited = citeAnswer({ text: body, lang, sourceUrls, letterFigures: letterFigures(doc.fields) });
+    if (!cited) return letterFieldsOnly(doc.fields, lang);
     const header = documentHeader({ lang, kind: doc.kind, childName: name, fields: doc.fields });
     return cited.startsWith(header) ? cited : `${header}\n${cited}`;
   }
 
-  /** Бот сам заговорил после загрузки документа (вызывает фронтенд, когда документ прочитан). null: уже говорили или нечего сказать. */
-  async announceDocument(ctx: ReplyContext, documentId: string): Promise<ReplyResult | null> {
-    const doc = await this.db.document.findFirst({ where: { id: documentId, ownerId: ctx.ownerId, status: { in: ["NEEDS_REVIEW", "READY"] } }, include: { fields: true } });
-    if (!doc || doc.childId !== ctx.childId) return null;
-    const state: InterviewState = { ...EMPTY, ...(ctx.state as Partial<InterviewState>) };
-    state.facts = { ...state.facts };
-    if (state.docOffered?.includes(doc.id)) return null;
-    const profile = await this.loadProfile(ctx.childId, state);
-    const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts } };
-    const text = await this.describeDocument(ctx, merged, doc, state.childName);
-    if (!text) return null;
-    const offer = await this.docOffer(ctx.childId, state, merged.facts, detectLang(ctx.userText, ctx.history) === "ru");
-    const docOffered = [...(state.docOffered ?? []), doc.id];
-    if (offer) return { text: `${text}\n\n${offer.text}`, state: { ...state, confirmingDoc: offer.confirming, docOffered } };
-    return { text, state: { ...state, docOffered } };
+  /** Пачечный автоответ пишет одно сообщение на пачку. Отдельный анонс каждого файла отключён. */
+  async announceDocument(_ctx: ReplyContext, _documentId: string): Promise<ReplyResult | null> {
+    return null;
   }
 
   /** «Что там написано?» после загрузки документа: отвечаем разбором эксперта, а не шаблоном. */
@@ -420,16 +448,25 @@ export class AgentOrchestrator {
 
     const fields = await this.db.extractedField.findMany({ where: { id: { in: c.fieldIds }, document: { ownerId: ctx.ownerId } } });
     const raw: Record<string, unknown> = {};
-    for (const f of fields) raw[f.fieldKey] = f.fieldKey === "disability_percent" ? Number(f.value) : f.value;
-    const clean = sanitizeFacts(raw);
+    const diagnosisCodesFromDoc: string[] = [];
+    for (const f of fields) {
+      if (f.fieldKey === "diagnosis") {
+        const code = canonicalDiagnosis(f.value);
+        if (code) diagnosisCodesFromDoc.push(code);
+        continue;
+      }
+      raw[f.fieldKey] = f.fieldKey === "disability_percent" ? Number(f.value) : f.value;
+    }
+    const clean = withDiagnoses(sanitizeFacts(raw), mergeDiagnosisCodes(diagnosisCodes(state.facts), diagnosisCodesFromDoc));
     Object.assign(state.facts, clean);
     if (ctx.childId && Object.keys(clean).length) await this.saveChildFacts(ctx.childId, clean);
     if (fields.length) await this.db.extractedField.updateMany({ where: { id: { in: fields.map((f) => f.id) } }, data: { parentConfirmed: true } });
-    const dx = fields.find((f) => f.fieldKey === "diagnosis");
-    if (dx && ctx.childId) {
-      const code = dx.value.trim().toLowerCase().replace(/[\s-]+/g, "_");
-      if (DIAG_CODE.test(code) && !(await this.db.diagnosis.findFirst({ where: { childId: ctx.childId, code } }))) {
-        await this.db.diagnosis.create({ data: { childId: ctx.childId, code, sourceDocumentId: dx.documentId, confirmedByParent: true } });
+    if (ctx.childId) {
+      for (const code of diagnosisCodesFromDoc) {
+        if (!(await this.db.diagnosis.findFirst({ where: { childId: ctx.childId, code } }))) {
+          const source = fields.find((field) => field.fieldKey === "diagnosis" && canonicalDiagnosis(field.value) === code);
+          await this.db.diagnosis.create({ data: { childId: ctx.childId, code, sourceDocumentId: source?.documentId ?? c.documentId, confirmedByParent: true } });
+        }
       }
     }
     const left = await this.db.extractedField.count({ where: { documentId: c.documentId, parentConfirmed: false } });
@@ -546,19 +583,10 @@ export class AgentOrchestrator {
         facts.child_age_months = Math.floor(days / 30.4375);
         facts.child_age_years = Math.floor(days / 365.25);
         storedCodes = mergeDiagnosisCodes(child.diagnoses.map((d) => d.code), diagnosisCodes(facts));
-        const docs = await this.db.document.findMany({ where: { childId }, include: { fields: true } });
-        const aggregated = aggregateChildDocuments(childId, docs.map((doc) => ({
-          id: doc.id,
-          childId: doc.childId,
-          kind: doc.kind,
-          status: doc.status,
-          failureCode: doc.failureCode,
-          fields: doc.fields.map((field) => ({ fieldKey: field.fieldKey, value: field.value, quote: field.quote, parentConfirmed: field.parentConfirmed })),
-        })));
-        if (aggregated.facts.diagnoses) storedCodes = mergeDiagnosisCodes(storedCodes, diagnosisCodes(aggregated.facts));
-        const documentDiagnoses = docs.flatMap((doc) => doc.fields.filter((field) => field.fieldKey === "diagnosis" && field.value !== "unknown").map((field) => field.value));
-        storedCodes = mergeDiagnosisCodes(storedCodes, documentDiagnoses);
-        if (aggregated.conflicts.length && state.facts.disability_percent === undefined) delete facts.disability_percent;
+        const docs = await this.childDocuments(childId);
+        const aggregated = aggregateChildDocuments(childId, docs);
+        Object.assign(facts, mergeQuestionFacts(facts, aggregated.questionFacts, state.facts));
+        storedCodes = mergeDiagnosisCodes(storedCodes, diagnosisCodes(aggregated.questionFacts), diagnosisCodes(facts));
         const need = interviewNeed(aggregated, { ...facts, ...state.facts });
         if (need === "disability_percent_conflict") facts.disability_percent_conflict = true;
       }
@@ -592,17 +620,36 @@ export class AgentOrchestrator {
     return question;
   }
 
-  /** Поля уже прочитанного документа считаются известными для вопросов, даже пока родитель их не подтвердил. В профиль они не пишутся. */
-  private async factsFromDocument(childId: string | null): Promise<Record<string, unknown>> {
-    const doc = await this.latestDocument(childId);
-    if (!doc) return {};
-    const raw: Record<string, unknown> = {};
-    const diagnoses: string[] = [];
-    for (const field of doc.fields) {
-      if (field.fieldKey === "disability_percent") raw.disability_percent = Number(field.value);
-      if (field.fieldKey === "diagnosis" && field.value !== "unknown") diagnoses.push(field.value);
+  private async childDocuments(childId: string): Promise<ProfileDocument[]> {
+    const docs = await this.db.document.findMany({ where: { childId }, include: { fields: true } });
+    return docs.map((doc) => ({
+      id: doc.id,
+      childId: doc.childId,
+      kind: doc.kind,
+      status: doc.status,
+      failureCode: doc.failureCode,
+      fields: doc.fields.map((field) => ({ fieldKey: field.fieldKey, value: field.value, quote: field.quote, parentConfirmed: field.parentConfirmed })),
+    }));
+  }
+
+  /** I4/I3: пока документы читаются или в медицинском тексте нет диагноза, общий вопрос про диагноз не задаём. */
+  private async documentQuestionGate(childId: string | null, ru: boolean): Promise<{ text: string; expectDiagnosis: boolean } | null> {
+    if (!childId) return null;
+    const docs = await this.childDocuments(childId);
+    if (documentsStillReading(docs)) return { text: ru ? "Документы ещё читаются." : "המסמכים עדיין נקראים.", expectDiagnosis: false };
+    const profile = await this.loadProfile(childId, { facts: {} });
+    if (profile.facts.diagnosis !== undefined || (Array.isArray(profile.facts.diagnoses) && profile.facts.diagnoses.length)) return null;
+    if (medicalDocumentMissingDiagnosis(docs)) {
+      return { text: ru ? "В документе диагноз не найден. Укажите диагноз, пожалуйста." : "במסמך לא נמצאה אבחנה. ציינו בבקשה את האבחנה.", expectDiagnosis: true };
     }
-    return withDiagnoses(sanitizeFacts(raw), diagnoses);
+    return null;
+  }
+
+  private async closeDocumentBatch(conversationId: string, childId: string) {
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, childId } });
+    if (!conversation) return;
+    const current = (conversation.state ?? {}) as Record<string, unknown>;
+    await this.db.conversation.update({ where: { id: conversation.id }, data: { state: { ...current, docBatchOpen: false, docBatchAt: Date.now() } } });
   }
 
   private async childNickname(childId: string | null): Promise<string | null> {
