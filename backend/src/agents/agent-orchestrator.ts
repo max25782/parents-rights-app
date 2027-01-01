@@ -18,7 +18,7 @@ import {
   type TalkerAgent,
   type TalkerInput,
 } from "./contracts";
-import { citeAnswer, letterFigures } from "./cite-answer";
+import { citeAnswer, letterFieldsOnly, letterFigures } from "./cite-answer";
 import { documentHeader } from "./document-header";
 import { settlementBySlug } from "./defaults/settlements";
 import { answerChecked, FAIL_CLOSED_RU, type CheckedAnswer } from "./pipeline";
@@ -294,14 +294,9 @@ export class AgentOrchestrator {
 
   // ---------- рассказчик: единственный голос ----------
   /** Справка эксперта -> слова для родителя. Собранное кодом из базы (deterministic) уже готовый текст и идёт как есть. */
-  private async speak(ctx: ReplyContext, profile: FamilyProfile, res: CheckedAnswer): Promise<string> {
-    const out = res.output;
-    if (!out || out.origin === "deterministic") return res.text;
-    return this.say(
-      ctx,
-      { brief: res.text, status: out.status, facts: profile.facts, quotesHe: out.sources.map((s) => s.quote ?? "").filter(Boolean), missingInfo: out.missingInfo },
-      res.text,
-    );
+  private async speak(_ctx: ReplyContext, _profile: FamilyProfile, res: CheckedAnswer): Promise<string> {
+    // LLM-ответ уже собран из проверенных claims. Рассказчик его не переписывает.
+    return res.text;
   }
 
   /** Озвучка через рассказчика. Нет рассказчика: справка как есть. Рассказчик не прошёл проверку кодом: безопасная фраза, а не сырой текст. */
@@ -354,18 +349,17 @@ export class AgentOrchestrator {
         const document = { kind: doc.kind, fields: doc.fields.map((f) => ({ fieldKey: f.fieldKey, value: f.value, quote: f.quote })) };
         const res = await answerChecked(this.expert, this.checker, { question: DOC_ANALYSIS_QUESTION, profile: merged, document });
         sourceUrls = (res.output?.sources ?? []).map((source) => source.url).filter(Boolean);
-        if (res.output?.origin === "llm" && (res.status === "answered" || res.status === "needs_info")) body = await this.speak(ctx, merged, res);
+        if (res.status === "fail_closed") body = letterFieldsOnly(doc.fields, lang);
+        else if (res.status === "answered" || res.status === "needs_info") body = res.text;
       } catch (e) {
         this.log.warn(`анализ документа экспертом не удался: ${(e as Error).message}`);
       }
     }
-    // эксперт недоступен или не подтвердил анализ: пояснение читателя, но всё равно через рассказчика
-    if (!body) {
-      const prose = doc.fields.find((f) => f.fieldKey === "benefit" && f.value !== "letter")?.value;
-      body = prose ? await this.say(ctx, { brief: prose, status: "answered", facts: merged.facts }, prose) : null;
-    }
+    // проверка не удалась: только поля письма, без свободного пересказа модели
+    if (!body) body = letterFieldsOnly(doc.fields, lang);
     if (!body) return null;
     const cited = citeAnswer({ text: body, lang, sourceUrls, letterFigures: letterFigures(doc.fields) });
+    if (!cited) return letterFieldsOnly(doc.fields, lang);
     const header = documentHeader({ lang, kind: doc.kind, childName: name, fields: doc.fields });
     return cited.startsWith(header) ? cited : `${header}\n${cited}`;
   }

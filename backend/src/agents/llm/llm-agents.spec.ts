@@ -34,7 +34,7 @@ const knowledge = {
 } as unknown as KnowledgeService;
 const answered = (answerRu: string, quoteHe = "עד 33%") => ({ status: "answered", answerRu, claims: [{ text: "до 33%", slug: "arnona", quoteHe }], missingInfo: [] });
 const approve = { verdict: "approve", issue: "none", problems: [], caveatRu: "" };
-const reject = { verdict: "reject", issue: "unsupported_claim", problems: [{ claim: "c", issue: "unsupported_claim", explanation: "нет в материалах" }], caveatRu: "" };
+const reject = { verdict: "reject", issue: "unsupported_claim", problems: [{ claimId: "c1", claim: "c", issue: "unsupported_claim", explanation: "нет в материалах" }], caveatRu: "" };
 
 describe("схемы для Bedrock", () => {
   it("превращаются в JSON Schema (иначе вызов инструмента у модели не соберётся)", () => {

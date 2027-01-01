@@ -6,7 +6,7 @@ import { diagnosisCodes } from "../../knowledge/fact-catalog";
 import { fuseRanks, RETRIEVER, type Hit, type Retriever } from "../../knowledge/retriever";
 import { LLM, type LlmPort } from "../../llm/llm.port";
 import type { DocumentInput, Evidence, ExpertOutput, FamilyProfile, RightsExpertAgent } from "../contracts";
-import { sourcesForClaims, withVerifiedClaims } from "../verified-answer";
+import { numberClaims, sourcesForClaims, withVerifiedClaims } from "../verified-answer";
 import { numbersMissingFrom } from "./numbers";
 import { EXPERT_SYSTEM, EXPERT_TOOLS_NOTE } from "./prompts";
 import { ExpertAnswer } from "./schemas";
@@ -248,24 +248,25 @@ export class LlmRightsExpert implements RightsExpertAgent {
   /** Механика после ответа модели: цитаты без дословного совпадения снимаются, ответ без цитат становится no_data. */
   finish(raw: ExpertAnswer, materials: Material[]): ExpertOutput {
     const { kept } = verifyClaims(raw.claims, materials);
-    const cited = materials.filter((m) => kept.some((c) => c.slug === m.slug));
+    const numbered = numberClaims(kept);
+    const cited = materials.filter((m) => numbered.some((c) => c.slug === m.slug));
     const checkedAt = cited.map((m) => m.checkedAt).filter(Boolean).sort().at(-1);
     const draft: ExpertOutput = {
       status: raw.status,
       answerRu: raw.answerRu,
       missingInfo: raw.missingInfo,
       evidence: [],
-      sources: sourcesForClaims(kept, materials.map((m) => ({ slug: m.slug, url: m.sourceUrl }))),
-      claims: kept,
+      sources: sourcesForClaims(numbered, materials.map((m) => ({ slug: m.slug, url: m.sourceUrl }))),
+      claims: numbered,
       origin: "llm",
       checkedAt,
     };
-    if ((raw.status === "answered" || raw.status === "needs_info") && kept.length === 0) {
+    if ((raw.status === "answered" || raw.status === "needs_info") && numbered.length === 0) {
       return { ...draft, status: "no_data", answerRu: NO_DATA_RU, sources: [], claims: [] };
     }
     if (raw.status !== "answered" && raw.status !== "needs_info") return draft;
     // проверяющему отдаются все материалы, а не только процитированные: он должен видеть и то, что эксперт мог упустить или исказить
-    return { ...withVerifiedClaims(draft, kept), evidence: evidenceFromMaterials(materials) };
+    return { ...withVerifiedClaims(draft, numbered), evidence: evidenceFromMaterials(materials) };
   }
 }
 

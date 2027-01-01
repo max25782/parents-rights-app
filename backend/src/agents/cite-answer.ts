@@ -50,6 +50,17 @@ export function citeAnswer(input: CiteInput): string {
   return body ? `${body} ${check}` : check;
 }
 
+/** Запасной разбор документа: только поля письма, без свободного текста модели. */
+export function letterFieldsOnly(fields: { fieldKey: string; value: string; quote?: string | null }[], lang: "he" | "ru"): string | null {
+  const lines = fields
+    .filter((field) => field.value && field.value !== "unknown" && field.value !== "unrecognized" && field.value !== "letter")
+    .map((field) => `${field.fieldKey}: ${field.value}`);
+  if (!lines.length) return null;
+  const cited = citeAnswer({ text: lines.join(". "), lang, sourceUrls: [], letterFigures: letterFigures(fields) });
+  const check = lang === "ru" ? CHECK_RU : CHECK_HE;
+  return cited.includes(check) ? cited : `${cited} ${check}`;
+}
+
 export function letterFigures(fields: { value: string; quote?: string | null }[]): string[] {
   const text = fields.flatMap((field) => [field.value, field.quote ?? ""]).join(" ");
   return [...text.matchAll(/\d+(?:[.,]\d+)?%?|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}\/\d{4}/g)].map((match) => match[0]);

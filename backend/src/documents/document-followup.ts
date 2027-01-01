@@ -142,7 +142,7 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
         : `В базе нет права с источником для этой ситуации. Проверьте у Битуах Леуми: ${BTL} и на Кол-Зхут: ${KOL}.`,
     ];
   }
-  const lines = [he ? "לפי המאגר, עשויות להתאים:" : "По базе знаний могут подходить:"];
+  const lines = likely.length ? [he ? "לפי המאגר, עשויות להתאים:" : "По базе знаний могут подходить:"] : [he ? "לפי המאגר:" : "По базе знаний:"];
   for (const benefit of likely) {
     const name = he ? benefit.nameHe : benefit.nameRu || benefit.nameHe;
     const source = benefit.sources[0]?.url;
@@ -159,7 +159,15 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
   }
   for (const benefit of unknown) {
     const name = he ? benefit.nameHe : benefit.nameRu || benefit.nameHe;
-    const source = benefit.sources[0]?.url ?? BTL;
+    const source = benefit.sources[0]?.url;
+    if (!source) {
+      lines.push(
+        he
+          ? `• ${name}: הסכום והמועד תלויים בפרט שעוד לא ידוע. בדקו בביטוח הלאומי.`
+          : `• ${name}: сумма и срок зависят от факта, которого ещё нет. Проверьте у Битуах Леуми.`,
+      );
+      continue;
+    }
     lines.push(
       he
         ? `• ${name}: הסכום והמועד תלויים בפרט שעוד לא ידוע. בדקו במקור: ${source}`
@@ -170,6 +178,7 @@ function rightsLines(benefits: BenefitAssessment[], he: boolean): string[] {
 }
 
 function amountOf(benefit: BenefitAssessment): string | null {
+  if (!benefit.sources[0]?.url) return null;
   const amounts = benefit.data.amounts;
   if (!Array.isArray(amounts) || !amounts[0] || typeof amounts[0] !== "object") return null;
   const value = (amounts[0] as { value?: unknown }).value;

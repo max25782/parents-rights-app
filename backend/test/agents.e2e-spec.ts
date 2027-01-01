@@ -365,7 +365,7 @@ describe("Платформа агентов: интервью, права, по�
     let calls = 0;
     const bad = await answerChecked(
       { answer: async () => (calls++, mk("Плохой ответ.")) },
-      { check: async () => ({ verdict: "reject", issue: "wrong_number", problems: [{ claim: "c", issue: "wrong_number", explanation: "e" }], caveatRu: "" }) },
+      { check: async () => ({ verdict: "reject", issue: "wrong_number", problems: [{ claimId: "c1", claim: "c", issue: "wrong_number", explanation: "e" }], caveatRu: "" }) },
       { question: "q", profile },
     );
     expect(bad.text).toContain("לא יכול לאשר");
@@ -599,7 +599,7 @@ describe("Платформа агентов: интервью, права, по�
 
     let calls = 0;
     fakes.advocate = async () => (calls++, out);
-    fakes.checker = async () => ({ verdict: "reject", issue: "unsupported", problems: [{ claim: "c", issue: "unsupported", explanation: "e" }], caveatRu: "" });
+    fakes.checker = async () => ({ verdict: "reject", issue: "unsupported", problems: [{ claimId: "c1", claim: "c", issue: "unsupported", explanation: "e" }], caveatRu: "" });
     await http().post(`/api/appeals/${appealId}/drafts`).set(auth(t1)).expect(422).expect((r) => expect(r.body.code).toBe("DRAFT_REJECTED"));
     expect(calls).toBe(2);
 
