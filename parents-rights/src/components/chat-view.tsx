@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   useEffect,
-  useEffectEvent,
   useRef,
   useState,
   type ChangeEvent,
@@ -29,17 +28,16 @@ import { DICT } from "@/i18n/dictionaries";
 import { messageFor } from "@/i18n/errors";
 import {
   ApiError,
-  announceDocument,
+  closeDocumentBatch,
   createConversation,
   confirmDocumentFields,
-  isReadDone,
   listMessages,
   sendMessageStream,
   uploadDocument,
   type ApiMessage,
   type ChatAction,
 } from "@/lib/chat-api";
-import { claimAnnounce, completeAnnounce, isAwaitingAnnounce, isUploadedNow, postponeAnnounce } from "@/lib/announce-queue";
+import { isUploadedNow } from "@/lib/announce-queue";
 import { isId, openConversation, useChatReset, readConversationId, writeConversationId } from "@/lib/selected-child";
 import { wordDelayMs, wordPrefixes } from "@/lib/type-reply";
 import { cn } from "@/lib/utils";
@@ -155,7 +153,7 @@ export function ChatView() {
   const hasDocuments = documents.length > 0;
   const documentLine = uploading
     ? t.uploading
-    : isReading || documents.some((document) => isReadDone(document) && isAwaitingAnnounce(document.id))
+    : isReading
       ? t.docUploadedReading
       : documents.some((document) => isUploadedNow(document.id) && (document.status === "FAILED" || document.failureCode))
         ? t.docUnreadLine
@@ -286,35 +284,6 @@ export function ChatView() {
     };
   }, [child.phase, child.childId, requestedId, chatEpoch, refresh]);
 
-  const showAnnounced = useEffectEvent((conversation: string, messagesFromBot: ApiMessage[]) => {
-    if (conversationId.current !== conversation) return;
-    const incoming = messagesFromBot.flatMap((message) => {
-      const chat = toChat(message);
-      return chat ? [chat] : [];
-    });
-    setMessages((prev) => [...prev, ...incoming.filter((message) => !prev.some((known) => known.id === message.id))]);
-    const reply = incoming.at(-1);
-    if (reply && !busyRef.current && !typingRef.current) startTyping(reply.id, reply.text);
-  });
-
-  // прочитанный документ бот объясняет сам, по одному запросу на документ
-  useEffect(() => {
-    if (!opened || opened.childId !== child.childId) return;
-    for (const document of documents) {
-      if (!isReadDone(document) || !claimAnnounce(document.id)) continue;
-      announceDocument(opened.id, document.id)
-        .then((incoming) => {
-          completeAnnounce(document.id);
-          showAnnounced(opened.id, incoming);
-        })
-        .catch((announceError: unknown) => {
-          postponeAnnounce(document.id);
-          setErrorFallback("errorShowDocuments");
-          setError(announceError);
-        });
-    }
-  }, [documents, opened, child.childId]);
-
   const reading = documents.some((document) => document.status === "UPLOADED" || document.status === "PROCESSING");
   const waitingForFollowup = documents.length > 0 && !messages.some((message) => /יש עוד מסמכים|Есть ещё документы/.test(message.text));
   useEffect(() => {
@@ -439,6 +408,7 @@ export function ChatView() {
       // часть файлов могла загрузиться до ошибки; её уже показали, повторный сбой списка не важен
       if (fallback === "errorUpload") await refresh().catch(() => undefined);
     } finally {
+      await closeDocumentBatch(child.childId).catch(() => undefined);
       setUploading(false);
     }
   }

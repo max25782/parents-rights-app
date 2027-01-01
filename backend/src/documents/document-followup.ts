@@ -32,7 +32,7 @@ export function documentSignature(doc: FollowupDocument): string {
     .map((field) => `${field.fieldKey}=${field.value}`)
     .sort()
     .join("|");
-  return `${doc.kind ?? ""}|${doc.failureCode ?? ""}|${fields}`;
+  return `${doc.id}|${doc.kind ?? ""}|${doc.failureCode ?? ""}|${fields}`;
 }
 
 export function batchKey(documents: FollowupDocument[]): string {

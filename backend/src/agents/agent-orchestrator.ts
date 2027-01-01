@@ -66,6 +66,9 @@ export type InterviewState = {
   docOffered?: string[];
   /** имя только из фразы про ребёнка; город сюда не попадает */
   childName?: string;
+  /** пачка загрузок открыта с первого upload-url до закрытия клиентом или «אין עוד» */
+  docBatchOpen?: boolean;
+  docBatchAt?: number;
   /** отдельные поля диалога: имя, возраст, город, процент, диагноз */
   slots?: {
     child_name?: string;
@@ -163,6 +166,11 @@ export class AgentOrchestrator {
 
     if (/^(אין עוד|אין לי מסמכים כרגע|документов больше нет|документов пока нет)[.!\s]*$/iu.test(ctx.userText.trim())) {
       state.confirmingProfile = false;
+      if (ctx.childId) {
+        state.docBatchOpen = false;
+        state.docBatchAt = Date.now();
+        await this.closeDocumentBatch(ctx.conversationId, ctx.childId);
+      }
       const gate = await this.documentQuestionGate(ctx.childId, detectLang(ctx.userText, ctx.history) === "ru");
       if (gate) {
         if (gate.expectDiagnosis) {
@@ -402,20 +410,9 @@ export class AgentOrchestrator {
     return cited.startsWith(header) ? cited : `${header}\n${cited}`;
   }
 
-  /** Бот сам заговорил после загрузки документа (вызывает фронтенд, когда документ прочитан). null: уже говорили или нечего сказать. */
-  async announceDocument(ctx: ReplyContext, documentId: string): Promise<ReplyResult | null> {
-    const doc = await this.db.document.findFirst({ where: { id: documentId, ownerId: ctx.ownerId, status: { in: ["NEEDS_REVIEW", "READY"] } }, include: { fields: true } });
-    if (!doc || doc.childId !== ctx.childId) return null;
-    const state = cloneInterviewState(ctx.state);
-    if (state.docOffered?.includes(doc.id)) return null;
-    const profile = await this.loadProfile(ctx.childId, state);
-    const merged: FamilyProfile = { ...profile, facts: { ...profile.facts, ...state.facts } };
-    const text = await this.describeDocument(ctx, merged, doc, state.childName);
-    if (!text) return null;
-    const offer = await this.docOffer(ctx.childId, state, merged.facts, detectLang(ctx.userText, ctx.history) === "ru");
-    const docOffered = [...(state.docOffered ?? []), doc.id];
-    if (offer) return { text: `${text}\n\n${offer.text}`, state: { ...state, confirmingDoc: offer.confirming, docOffered } };
-    return { text, state: { ...state, docOffered } };
+  /** Пачечный автоответ пишет одно сообщение на пачку. Отдельный анонс каждого файла отключён. */
+  async announceDocument(_ctx: ReplyContext, _documentId: string): Promise<ReplyResult | null> {
+    return null;
   }
 
   /** «Что там написано?» после загрузки документа: отвечаем разбором эксперта, а не шаблоном. */
@@ -646,6 +643,13 @@ export class AgentOrchestrator {
       return { text: ru ? "В документе диагноз не найден. Укажите диагноз, пожалуйста." : "במסמך לא נמצאה אבחנה. ציינו בבקשה את האבחנה.", expectDiagnosis: true };
     }
     return null;
+  }
+
+  private async closeDocumentBatch(conversationId: string, childId: string) {
+    const conversation = await this.db.conversation.findFirst({ where: { id: conversationId, childId } });
+    if (!conversation) return;
+    const current = (conversation.state ?? {}) as Record<string, unknown>;
+    await this.db.conversation.update({ where: { id: conversation.id }, data: { state: { ...current, docBatchOpen: false, docBatchAt: Date.now() } } });
   }
 
   private async childNickname(childId: string | null): Promise<string | null> {

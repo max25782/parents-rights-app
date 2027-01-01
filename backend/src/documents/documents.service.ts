@@ -9,6 +9,7 @@ import { DOCUMENTS_QUEUE } from "../queue/queue.constants";
 import { RdsPrismaService } from "../rds/rds-prisma.service";
 import { LocalDiskStorage } from "../storage/local.storage";
 import { OBJECT_STORAGE, type ObjectStorage } from "../storage/object-storage";
+import { DocumentFollowupService } from "./document-followup.service";
 
 export const ALLOWED_MIME = ["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"] as const;
 
@@ -21,6 +22,7 @@ export class DocumentsService {
     @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     @InjectQueue(DOCUMENTS_QUEUE) private readonly queue: Queue,
+    private readonly followup: DocumentFollowupService,
   ) {}
 
   /** Шаг 1: заводим запись со сроком жизни и отдаём форму для прямой загрузки в S3. */
@@ -35,6 +37,7 @@ export class DocumentsService {
     const doc = await this.db.document.create({
       data: { ownerId, childId: input.childId, s3Key: key, mime: input.mime, expiresAt, status: "UPLOADING" },
     });
+    await this.followup.openBatch(input.childId ?? null);
     const direct = this.cfg.STORAGE_DRIVER === "local";
     const post = direct
       ? { url: "", fields: {} }
@@ -83,6 +86,11 @@ export class DocumentsService {
     await this.queue.add("process", { documentId: id }, { attempts: 3, backoff: { type: "exponential", delay: 10_000 }, removeOnComplete: 100, removeOnFail: 500 });
     await this.audit.log(ownerId, "document.confirm", "Document", id);
     return this.view(updated);
+  }
+
+  async assertChild(ownerId: string, childId: string) {
+    const child = await this.db.child.findFirst({ where: { id: childId, ownerId }, select: { id: true } });
+    if (!child) throw new NotFoundException();
   }
 
   async list(ownerId: string) {

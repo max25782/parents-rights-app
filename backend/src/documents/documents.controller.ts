@@ -6,6 +6,7 @@ import type { AuthUser } from "../auth/auth.types";
 import { parse } from "../common/zod";
 import { DocumentFieldsService, MANUAL_KEYS } from "./document-fields.service";
 import { ALLOWED_MIME, DocumentsService } from "./documents.service";
+import { DocumentFollowupService } from "./document-followup.service";
 
 const ManualBody = z.object({ fieldKey: z.enum(MANUAL_KEYS), value: z.string().trim().min(1).max(500) });
 const ConfirmBody = z.object({
@@ -13,12 +14,14 @@ const ConfirmBody = z.object({
   confirmAll: z.boolean().optional(),
 });
 const UploadBody = z.object({ mime: z.enum(ALLOWED_MIME), childId: z.string().uuid().optional() });
+const BatchCloseBody = z.object({ childId: z.string().uuid() });
 
 @Controller("documents")
 export class DocumentsController {
   constructor(
     private readonly docs: DocumentsService,
     private readonly fields: DocumentFieldsService,
+    private readonly followup: DocumentFollowupService,
   ) {}
 
   /** Всё, что меняет документы или раскрывает их содержимое, требует второго фактора (если включено). */
@@ -26,6 +29,17 @@ export class DocumentsController {
   @RequireStrongAuth()
   uploadUrl(@CurrentUser() user: AuthUser, @Body() body: unknown) {
     return this.docs.createUpload(user.id, parse(UploadBody, body));
+  }
+
+  /** Клиент закончил цикл выбора и загрузки файлов: пачка закрывается, можно слать одно автосообщение. */
+  @Post("batch-close")
+  @HttpCode(200)
+  @RequireStrongAuth()
+  async batchClose(@CurrentUser() user: AuthUser, @Body() body: unknown) {
+    const input = parse(BatchCloseBody, body);
+    await this.docs.assertChild(user.id, input.childId);
+    await this.followup.closeBatch(input.childId);
+    return { ok: true };
   }
 
   /** Сам файл. Браузер шлёт его сюда, когда хранилище — диск сервера, а не бакет. */
